@@ -4,7 +4,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
-import type { RigLauncherPolicy, SessionMode, SimId } from "@openpit/protocol";
+import type { RigLauncherPolicy, SessionMode, SimId, TrafficScoreEvent } from "@openpit/protocol";
 import {
   Car,
   Clock,
@@ -17,7 +17,7 @@ import {
   Trophy,
   Users,
 } from "lucide-react";
-import { api, getKioskToken, getRigToken } from "../../lib/api.js";
+import { api, getKioskToken, getRigToken, setRigToken } from "../../lib/api.js";
 import { useToast, useVenue } from "../../lib/context.js";
 import {
   type GamepadNavAction,
@@ -59,7 +59,24 @@ export function RigLauncherPage() {
   const { venue } = useVenue();
   const { notify } = useToast();
 
-  const authToken = searchParams.get("token") ?? getRigToken() ?? getKioskToken() ?? null;
+  const [urlToken] = useState<string | null>(() => searchParams.get("token"));
+  useEffect(() => {
+    if (urlToken) {
+      try {
+        setRigToken(urlToken);
+      } catch {
+        // Ignore storage errors in restricted contexts.
+      }
+    }
+    if (typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("token")) {
+      url.searchParams.delete("token");
+      window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+    }
+  }, [urlToken]);
+
+  const authToken = urlToken ?? getRigToken() ?? getKioskToken() ?? null;
   const rigApi = useMemo(() => api, []);
 
   const [rig, setRig] = useState<AdminRig | null>(null);
@@ -82,6 +99,9 @@ export function RigLauncherPage() {
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const prevStatusRef = useRef<AdminRig["status"] | null>(null);
+  const activeSessionIdRef = useRef<string | null>(null);
+  const scoreCardLockedForSessionRef = useRef<string | null>(null);
+  const trafficByRigRef = useRef<Record<string, TrafficScoreEvent>>({});
   const topSpeedRef = useRef(0);
   const lastFrameRef = useRef<{
     sim: SimId | null;
@@ -98,6 +118,20 @@ export function RigLauncherPage() {
     lastLapMs: null,
     lapNumber: 0,
   });
+
+  const resetSessionSnapshot = useCallback((nextSessionId: string | null) => {
+    lastFrameRef.current = {
+      sim: null,
+      trackSlug: null,
+      carSlug: null,
+      bestLapMs: null,
+      lastLapMs: null,
+      lapNumber: 0,
+    };
+    topSpeedRef.current = 0;
+    scoreCardLockedForSessionRef.current = null;
+    activeSessionIdRef.current = nextSessionId;
+  }, []);
 
   const primaryColor = isHexColor(venue.primaryColor) ? venue.primaryColor.trim() : "#ff3b30";
   const accentColor = isHexColor(venue.accentColor) ? venue.accentColor.trim() : "#00e5a0";
@@ -135,6 +169,7 @@ export function RigLauncherPage() {
         setRig(rigRes.value.rig);
         setPolicy(rigRes.value.rig.launcherPolicy);
         prevStatusRef.current = rigRes.value.rig.status;
+        activeSessionIdRef.current = rigRes.value.rig.activeSessionId ?? null;
       }
       if (policyRes.status === "fulfilled" && policyRes.value?.launcherPolicy) {
         setPolicy(policyRes.value.launcherPolicy);
@@ -160,7 +195,17 @@ export function RigLauncherPage() {
   }, []);
 
   const showScoreCardFromSnapshot = useCallback(
-    (reason: string, trafficScore: number | null, trafficCombo: number | null) => {
+    (
+      reason: string,
+      trafficScore: number | null,
+      trafficCombo: number | null,
+      lockSessionKey?: string | null,
+    ) => {
+      if (scoreCardLockedForSessionRef.current !== null) {
+        return;
+      }
+      scoreCardLockedForSessionRef.current =
+        lockSessionKey ?? activeSessionIdRef.current ?? "__ended__";
       const f = lastFrameRef.current;
       setScoreCard({
         endedReason: reason,
@@ -175,10 +220,30 @@ export function RigLauncherPage() {
         trafficCombo,
       });
       setAwake(false);
-      topSpeedRef.current = 0;
     },
     [],
   );
+
+  const selectedTrack = TRACK_CATALOG[catalogTrackIdx] ?? TRACK_CATALOG[0]!;
+  const compatibleCars = useMemo(() => {
+    const matches = CAR_CATALOG.filter((c) =>
+      c.sims.some((s) => selectedTrack.sims.includes(s)),
+    );
+    return matches.length > 0 ? matches : CAR_CATALOG;
+  }, [selectedTrack]);
+
+  const resolveTrackCarSim = useCallback((trackIdx: number, carIdx: number) => {
+    const track = TRACK_CATALOG[trackIdx] ?? TRACK_CATALOG[0]!;
+    const matchingCars = CAR_CATALOG.filter((c) =>
+      c.sims.some((s) => track.sims.includes(s)),
+    );
+    const car = matchingCars[carIdx] ?? matchingCars[0] ?? CAR_CATALOG[0]!;
+    const sharedSims = track.sims.filter((s) => car.sims.includes(s));
+    const sim: SimId = sharedSims.includes("ac")
+      ? "ac"
+      : (sharedSims[0] ?? track.sims[0] ?? "ac");
+    return { track, car, sim };
+  }, []);
 
   const launchPreset = useCallback(
     async (preset: LaunchPreset) => {
@@ -197,6 +262,7 @@ export function RigLauncherPage() {
         }
         const data = (await res.json()) as { rig?: AdminRig };
         if (data.rig) {
+          resetSessionSnapshot(data.rig.activeSessionId ?? null);
           setRig((prev) => (prev ? mergeRigUpdate(prev, data.rig!) : data.rig!));
         }
         setScoreCard(null);
@@ -207,48 +273,62 @@ export function RigLauncherPage() {
         setBusy(false);
       }
     },
-    [rigId, authHeaders, notify],
+    [rigId, authHeaders, notify, resetSessionSnapshot],
   );
 
-  const launchCustom = useCallback(async (overrideTrackIdx?: number) => {
-    const track = TRACK_CATALOG[overrideTrackIdx ?? catalogTrackIdx] ?? TRACK_CATALOG[0]!;
-    const car = CAR_CATALOG[catalogCarIdx] ?? CAR_CATALOG[0]!;
-    const sim: SimId = car.sims.includes("ac") ? "ac" : car.sims[0] ?? "ac";
-    setBusy(true);
-    setActionError(null);
-    try {
-      const res = await fetch(`/api/v1/rigs/${encodeURIComponent(rigId)}/walkup-launch`, {
-        method: "POST",
-        credentials: "include",
-        headers: { ...authHeaders, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sim,
-          trackSlug: track.slug,
-          carSlug: car.slug,
-          mode: catalogMode,
-          durationMinutes: catalogDuration,
-        }),
-      });
-      if (!res.ok) {
-        const payload = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(payload.error ?? `Launch failed (${res.status})`);
+  const launchCustom = useCallback(
+    async (overrideTrackIdx?: number) => {
+      const { track, car, sim } = resolveTrackCarSim(
+        overrideTrackIdx ?? catalogTrackIdx,
+        catalogCarIdx,
+      );
+      setBusy(true);
+      setActionError(null);
+      try {
+        const res = await fetch(`/api/v1/rigs/${encodeURIComponent(rigId)}/walkup-launch`, {
+          method: "POST",
+          credentials: "include",
+          headers: { ...authHeaders, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            sim,
+            trackSlug: track.slug,
+            carSlug: car.slug,
+            mode: catalogMode,
+            durationMinutes: catalogDuration,
+          }),
+        });
+        if (!res.ok) {
+          const payload = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(payload.error ?? `Launch failed (${res.status})`);
+        }
+        const data = (await res.json()) as { rig?: AdminRig };
+        if (data.rig) {
+          resetSessionSnapshot(data.rig.activeSessionId ?? null);
+          setRig((prev) => (prev ? mergeRigUpdate(prev, data.rig!) : data.rig!));
+        }
+        setScoreCard(null);
+        notify(`Launching ${track.name}`, "success");
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : "Could not launch session");
+      } finally {
+        setBusy(false);
       }
-      const data = (await res.json()) as { rig?: AdminRig };
-      if (data.rig) {
-        setRig((prev) => (prev ? mergeRigUpdate(prev, data.rig!) : data.rig!));
-      }
-      setScoreCard(null);
-      notify(`Launching ${track.name}`, "success");
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Could not launch session");
-    } finally {
-      setBusy(false);
-    }
-  }, [rigId, authHeaders, catalogTrackIdx, catalogCarIdx, catalogMode, catalogDuration, notify]);
+    },
+    [
+      rigId,
+      authHeaders,
+      catalogTrackIdx,
+      catalogCarIdx,
+      catalogMode,
+      catalogDuration,
+      notify,
+      resetSessionSnapshot,
+      resolveTrackCarSim,
+    ],
+  );
 
   const hostGroup = useCallback(async () => {
-    const track = TRACK_CATALOG[catalogTrackIdx] ?? TRACK_CATALOG[0]!;
-    const car = CAR_CATALOG[catalogCarIdx] ?? CAR_CATALOG[0]!;
+    const { track, car, sim } = resolveTrackCarSim(catalogTrackIdx, catalogCarIdx);
     setBusy(true);
     setActionError(null);
     try {
@@ -259,7 +339,7 @@ export function RigLauncherPage() {
         body: JSON.stringify({
           title: `${rig?.name ?? rigId} Lobby`,
           mode: "race_group",
-          sim: "ac",
+          sim,
           trackSlug: track.slug,
           carSlug: car.slug,
           durationMinutes: catalogDuration,
@@ -275,15 +355,27 @@ export function RigLauncherPage() {
       const data = (await res.json()) as { rigs?: AdminRig[] };
       const updated = data.rigs?.find((r) => r.id === rigId);
       if (updated) {
+        resetSessionSnapshot(updated.activeSessionId ?? null);
         setRig((prev) => (prev ? mergeRigUpdate(prev, updated) : updated));
       }
+      setScoreCard(null);
       notify("Group lobby created", "success");
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Could not host group");
     } finally {
       setBusy(false);
     }
-  }, [authHeaders, catalogTrackIdx, catalogCarIdx, catalogDuration, rig?.name, rigId, notify]);
+  }, [
+    authHeaders,
+    catalogTrackIdx,
+    catalogCarIdx,
+    catalogDuration,
+    rig?.name,
+    rigId,
+    notify,
+    resetSessionSnapshot,
+    resolveTrackCarSim,
+  ]);
 
   const joinGroup = useCallback(
     async (group: PublicGroupSummary) => {
@@ -302,8 +394,10 @@ export function RigLauncherPage() {
         }
         const data = (await res.json()) as { rig?: AdminRig };
         if (data.rig) {
+          resetSessionSnapshot(data.rig.activeSessionId ?? null);
           setRig((prev) => (prev ? mergeRigUpdate(prev, data.rig!) : data.rig!));
         }
+        setScoreCard(null);
         notify(`Joined ${group.title ?? group.trackSlug}`, "success");
       } catch (err) {
         setActionError(err instanceof Error ? err.message : "Could not join group");
@@ -311,7 +405,7 @@ export function RigLauncherPage() {
         setBusy(false);
       }
     },
-    [authHeaders, rigId, notify],
+    [authHeaders, rigId, notify, resetSessionSnapshot],
   );
 
   const rigStatus = rig?.status ?? "idle";
@@ -330,14 +424,14 @@ export function RigLauncherPage() {
 
   const handleNavAction = useCallback(
     (action: GamepadNavAction) => {
-      if (isRunningView || isWaitingView) {
-        return;
-      }
-
       if (scoreCard) {
         if (action === "confirm" || action === "back" || action === "menu") {
           setScoreCard(null);
         }
+        return;
+      }
+
+      if (isRunningView || isWaitingView) {
         return;
       }
 
@@ -423,15 +517,28 @@ export function RigLauncherPage() {
     [rigId, handleNavAction],
   );
 
+  const handleTrafficEvent = useCallback(
+    (ev: TrafficScoreEvent) => {
+      trafficByRigRef.current = { ...trafficByRigRef.current, [ev.rigId]: ev };
+      if (ev.rigId === rigId && ev.type === "lives_exhausted") {
+        showScoreCardFromSnapshot("Out of Lives", ev.totalScore, ev.combo, ev.sessionId);
+      }
+    },
+    [rigId, showScoreCardFromSnapshot],
+  );
+
   const stream = useVenueStream({
     channel: "all",
     token: authToken,
     onInputNav: handleWsInputNav,
+    onTrafficEvent: handleTrafficEvent,
   });
+
+  trafficByRigRef.current = stream.trafficByRig;
 
   useGamepadNavigation({
     onAction: (action) => handleNavAction(action),
-    enabled: !isRunningView && !isWaitingView,
+    enabled: Boolean(scoreCard) || (!isRunningView && !isWaitingView),
   });
 
   // React to live WS rig updates (staff preemption & Score Card transition)
@@ -442,25 +549,34 @@ export function RigLauncherPage() {
     setRig((prev) => (prev ? mergeRigUpdate(prev, incoming) : (incoming as AdminRig)));
 
     const prevStatus = prevStatusRef.current;
+    const prevSessionId = activeSessionIdRef.current;
+    const nextSessionId = incoming.activeSessionId ?? null;
     const wasActive =
       prevStatus === "running" || prevStatus === "demo" || prevStatus === "paused";
+    const nowActive =
+      incoming.status === "waiting_start" ||
+      incoming.status === "running" ||
+      incoming.status === "demo";
     const nowEnded = incoming.status === "idle" || incoming.status === "ending";
+    const isNewSession =
+      (nextSessionId !== null && nextSessionId !== prevSessionId) ||
+      (!wasActive && prevStatus !== "waiting_start" && nowActive);
+
     if (wasActive && nowEnded) {
-      const traffic = stream.trafficByRig[rigId];
+      const traffic = trafficByRigRef.current[rigId];
       showScoreCardFromSnapshot(
         "Session Complete",
         traffic ? traffic.totalScore : null,
         traffic ? traffic.combo : null,
+        prevSessionId,
       );
-    } else if (
-      incoming.status === "waiting_start" ||
-      incoming.status === "running" ||
-      incoming.status === "demo"
-    ) {
+    } else if (isNewSession) {
+      resetSessionSnapshot(nextSessionId);
       setScoreCard(null);
     }
     prevStatusRef.current = incoming.status;
-  }, [stream.latestRigs, stream.trafficByRig, rigId, showScoreCardFromSnapshot]);
+    activeSessionIdRef.current = nextSessionId;
+  }, [stream.latestRigs, rigId, showScoreCardFromSnapshot, resetSessionSnapshot]);
 
   // Track live telemetry for HUD & Score Card snapshot
   const liveFrame = stream.telemetryByRig[rigId] ?? null;
@@ -483,7 +599,12 @@ export function RigLauncherPage() {
 
   useEffect(() => {
     if (liveTraffic?.type === "lives_exhausted") {
-      showScoreCardFromSnapshot("Out of Lives", liveTraffic.totalScore, liveTraffic.combo);
+      showScoreCardFromSnapshot(
+        "Out of Lives",
+        liveTraffic.totalScore,
+        liveTraffic.combo,
+        liveTraffic.sessionId,
+      );
     }
   }, [liveTraffic, showScoreCardFromSnapshot]);
 
@@ -506,7 +627,72 @@ export function RigLauncherPage() {
   const publicBoardsUrl =
     typeof window !== "undefined" ? `${window.location.origin}/leaderboards` : "/leaderboards";
 
-  // 1. Running / Paused / Demo HUD
+  // 1. Score Card after session end or zero-lives traffic end (takes precedence over running HUD on lives_exhausted)
+  if (scoreCard) {
+    return (
+      <div
+        className="op-grid-bg flex min-h-screen flex-col items-center justify-center bg-[#0a0c10] p-8 text-center select-none"
+        style={{ borderTop: `5px solid ${primaryColor}` }}
+      >
+        <div className="op-panel max-w-2xl w-full space-y-6 p-10">
+          <Trophy className="mx-auto h-14 w-14 text-amber-400" />
+          <div>
+            <div className="font-mono-num text-xs uppercase tracking-[0.2em] text-slate-400">
+              {rigDisplayName} • {scoreCard.endedReason}
+            </div>
+            <h1 className="mt-1 font-display text-6xl font-bold uppercase tracking-wide text-white">
+              Session Score Card
+            </h1>
+          </div>
+
+          <div className="grid grid-cols-2 gap-4 text-left sm:grid-cols-3">
+            <div className="rounded-xl border border-[#273041] bg-[#0e1218] p-4">
+              <div className="text-[11px] uppercase tracking-wider text-slate-500">Best Lap</div>
+              <div className="mt-1 font-mono-num text-2xl font-bold text-emerald-400 tabular-nums">
+                {formatLapTime(scoreCard.bestLapMs)}
+              </div>
+            </div>
+            <div className="rounded-xl border border-[#273041] bg-[#0e1218] p-4">
+              <div className="text-[11px] uppercase tracking-wider text-slate-500">Laps</div>
+              <div className="mt-1 font-mono-num text-2xl font-bold text-white tabular-nums">
+                {scoreCard.lapCount}
+              </div>
+            </div>
+            <div className="rounded-xl border border-[#273041] bg-[#0e1218] p-4">
+              <div className="text-[11px] uppercase tracking-wider text-slate-500">Top Speed</div>
+              <div className="mt-1 font-mono-num text-2xl font-bold text-white tabular-nums">
+                {formatSpeed(scoreCard.topSpeedKmh)}
+              </div>
+            </div>
+          </div>
+
+          {scoreCard.trafficScore !== null && (
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4">
+              <div className="text-xs uppercase tracking-widest text-amber-300">
+                Final Traffic Score
+              </div>
+              <div className="mt-1 font-display text-5xl font-bold text-white tabular-nums">
+                {scoreCard.trafficScore.toLocaleString()}
+              </div>
+              <div className="font-mono-num text-xs text-amber-200">
+                Peak Combo: {scoreCard.trafficCombo ?? 1}x
+              </div>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setScoreCard(null)}
+            className="op-btn-primary w-full rounded-xl px-6 py-4 font-display text-2xl uppercase tracking-wider"
+          >
+            Done
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // 2. Running / Paused / Demo HUD
   if (isRunningView) {
     const rpmPct = liveFrame ? Math.min(100, Math.round((liveFrame.rpm / 9000) * 100)) : 0;
     const totalLives = liveTraffic ? Math.max(3, liveTraffic.livesRemaining) : 0;
@@ -615,14 +801,14 @@ export function RigLauncherPage() {
         </div>
 
         <div className="flex items-center justify-between font-mono-num text-xs uppercase tracking-wider text-slate-500">
-          <span>{liveFrame?.trackSlug ?? rig?.activeSim ?? "LIVE TELEMETRY"}</span>
+          <span>{liveFrame?.trackSlug ?? "LIVE TELEMETRY"}</span>
           <span>{liveFrame?.carSlug ?? ""}</span>
         </div>
       </div>
     );
   }
 
-  // 2. Waiting Start Countdown Screen
+  // 3. Waiting Start Countdown Screen
   if (isWaitingView) {
     return (
       <div
@@ -648,71 +834,6 @@ export function RigLauncherPage() {
               {formatRemainingMs(failsafeRemainingMs)}
             </div>
           </div>
-        </div>
-      </div>
-    );
-  }
-
-  // 3. Score Card after session end or zero-lives traffic end
-  if (scoreCard) {
-    return (
-      <div
-        className="op-grid-bg flex min-h-screen flex-col items-center justify-center bg-[#0a0c10] p-8 text-center select-none"
-        style={{ borderTop: `5px solid ${primaryColor}` }}
-      >
-        <div className="op-panel max-w-2xl w-full space-y-6 p-10">
-          <Trophy className="mx-auto h-14 w-14 text-amber-400" />
-          <div>
-            <div className="font-mono-num text-xs uppercase tracking-[0.2em] text-slate-400">
-              {rigDisplayName} • {scoreCard.endedReason}
-            </div>
-            <h1 className="mt-1 font-display text-6xl font-bold uppercase tracking-wide text-white">
-              Session Score Card
-            </h1>
-          </div>
-
-          <div className="grid grid-cols-2 gap-4 text-left sm:grid-cols-3">
-            <div className="rounded-xl border border-[#273041] bg-[#0e1218] p-4">
-              <div className="text-[11px] uppercase tracking-wider text-slate-500">Best Lap</div>
-              <div className="mt-1 font-mono-num text-2xl font-bold text-emerald-400 tabular-nums">
-                {formatLapTime(scoreCard.bestLapMs)}
-              </div>
-            </div>
-            <div className="rounded-xl border border-[#273041] bg-[#0e1218] p-4">
-              <div className="text-[11px] uppercase tracking-wider text-slate-500">Laps</div>
-              <div className="mt-1 font-mono-num text-2xl font-bold text-white tabular-nums">
-                {scoreCard.lapCount}
-              </div>
-            </div>
-            <div className="rounded-xl border border-[#273041] bg-[#0e1218] p-4">
-              <div className="text-[11px] uppercase tracking-wider text-slate-500">Top Speed</div>
-              <div className="mt-1 font-mono-num text-2xl font-bold text-white tabular-nums">
-                {formatSpeed(scoreCard.topSpeedKmh)}
-              </div>
-            </div>
-          </div>
-
-          {scoreCard.trafficScore !== null && (
-            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4">
-              <div className="text-xs uppercase tracking-widest text-amber-300">
-                Final Traffic Score
-              </div>
-              <div className="mt-1 font-display text-5xl font-bold text-white tabular-nums">
-                {scoreCard.trafficScore.toLocaleString()}
-              </div>
-              <div className="font-mono-num text-xs text-amber-200">
-                Peak Combo: {scoreCard.trafficCombo ?? 1}x
-              </div>
-            </div>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setScoreCard(null)}
-            className="op-btn-primary w-full rounded-xl px-6 py-4 font-display text-2xl uppercase tracking-wider"
-          >
-            Done
-          </button>
         </div>
       </div>
     );
@@ -1002,7 +1123,8 @@ export function RigLauncherPage() {
                 </h2>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {TRACK_CATALOG.map((t, idx) => {
-                    const selected = idx === catalogTrackIdx || idx === selectedIndex;
+                    const isFocused = idx === selectedIndex;
+                    const isSelected = idx === catalogTrackIdx;
                     return (
                       <button
                         key={t.slug}
@@ -1011,17 +1133,25 @@ export function RigLauncherPage() {
                         onClick={() => {
                           setCatalogTrackIdx(idx);
                           setSelectedIndex(idx);
+                          setCatalogCarIdx(0);
                         }}
                         className={`op-panel p-4 text-left disabled:opacity-50 ${
-                          selected ? "bg-[#1a2231]" : ""
+                          isSelected ? "bg-[#1a2231]" : isFocused ? "bg-[#161c27]" : ""
                         }`}
-                        style={
-                          selected
-                            ? { borderColor: accentColor, boxShadow: `0 0 0 2px ${accentColor}44` }
-                            : undefined
-                        }
+                        style={{
+                          ...(isSelected ? { borderColor: primaryColor } : {}),
+                          ...(isFocused ? { boxShadow: `0 0 0 2px ${accentColor}88` } : {}),
+                        }}
                       >
-                        <div className="font-semibold text-white">{t.name}</div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-white">{t.name}</span>
+                          {isSelected && (
+                            <span
+                              className="h-2 w-2 rounded-full shrink-0"
+                              style={{ backgroundColor: primaryColor }}
+                            />
+                          )}
+                        </div>
                         <div className="font-mono-num text-[11px] text-slate-400">
                           {t.country} • {(t.lengthMeters / 1000).toFixed(1)} km
                         </div>
@@ -1036,7 +1166,7 @@ export function RigLauncherPage() {
                   Cars & Setup
                 </h2>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {CAR_CATALOG.map((c, idx) => (
+                  {compatibleCars.map((c, idx) => (
                     <button
                       key={c.slug}
                       type="button"

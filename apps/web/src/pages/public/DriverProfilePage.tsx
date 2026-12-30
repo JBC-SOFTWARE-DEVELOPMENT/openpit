@@ -66,7 +66,7 @@ export function DriverProfilePage() {
                 const match = detail.entries.find(
                   (entry) =>
                     entry.driverPublicId === safeDriver.publicId ||
-                    (safeDriver.passportId !== null &&
+                    (Boolean(safeDriver.passportId) &&
                       entry.passportId === safeDriver.passportId),
                 );
                 if (match) {

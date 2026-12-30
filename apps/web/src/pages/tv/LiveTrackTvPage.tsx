@@ -98,14 +98,23 @@ export function LiveTrackTvPage() {
   const [searchParams] = useSearchParams();
   const sessionId = searchParams.get("sessionId") ?? undefined;
   const zone = searchParams.get("zone") ?? undefined;
-  const queryToken = searchParams.get("token");
+  const [urlToken] = useState<string | null>(() => searchParams.get("token"));
 
   const { venue } = useVenue();
   const [initialRigs, setInitialRigs] = useState<Record<string, AdminRig>>({});
   const [publicBoards, setPublicBoards] = useState<LeaderboardRecord[]>([]);
   const [dismissedIncidentKey, setDismissedIncidentKey] = useState<string | null>(null);
 
-  const authToken = queryToken ?? getRigToken() ?? getKioskToken() ?? null;
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("token")) {
+      url.searchParams.delete("token");
+      window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+    }
+  }, []);
+
+  const authToken = urlToken ?? getRigToken() ?? getKioskToken() ?? null;
   const stream = useVenueStream({
     channel: "all",
     sessionId,
@@ -177,15 +186,19 @@ export function LiveTrackTvPage() {
       return b.frame.normalizedSplinePos - a.frame.normalizedSplinePos;
     });
 
-    const leaderBest = rows[0]?.frame.bestLapMs ?? null;
-    for (let i = 0; i < rows.length; i++) {
-      const entry = rows[i]!;
-      if (i === 0) {
-        entry.gapMs = 0;
-      } else if (leaderBest && entry.frame.bestLapMs && entry.frame.bestLapMs >= leaderBest) {
-        entry.gapMs = entry.frame.bestLapMs - leaderBest;
-      } else {
-        entry.gapMs = null;
+    const fastestBestMs = rows.reduce<number>((min, r) => {
+      const candidate = r.frame.bestLapMs;
+      if (candidate !== null && candidate !== undefined && candidate > 0) {
+        return Math.min(min, candidate);
+      }
+      return min;
+    }, Number.POSITIVE_INFINITY);
+    if (Number.isFinite(fastestBestMs)) {
+      for (const entry of rows) {
+        const candidate = entry.frame.bestLapMs;
+        if (candidate !== null && candidate !== undefined && candidate > 0) {
+          entry.gapMs = candidate - fastestBestMs;
+        }
       }
     }
     return rows;
@@ -292,7 +305,9 @@ export function LiveTrackTvPage() {
                 {incidentLabel(visibleIncident.type)}
               </span>
               <span className="font-semibold text-amber-100">
-                {stream.latestRigs[visibleIncident.rigId]?.name ?? visibleIncident.rigId.toUpperCase()}
+                {stream.latestRigs[visibleIncident.rigId]?.name ??
+                  initialRigs[visibleIncident.rigId]?.name ??
+                  visibleIncident.rigId.toUpperCase()}
               </span>
               {visibleIncident.message && (
                 <span className="text-sm text-amber-200/90">{visibleIncident.message}</span>

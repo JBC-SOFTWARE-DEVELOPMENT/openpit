@@ -20,11 +20,23 @@ export function PublicLeaderboardsPage() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    let active = true;
     void api.public
       .leaderboards()
-      .then((res) => setBoards(res.leaderboards))
-      .catch((err) => setError(err instanceof Error ? err.message : "Failed to load leaderboards"))
-      .finally(() => setLoading(false));
+      .then((res) => {
+        if (active) setBoards(res.leaderboards);
+      })
+      .catch((err) => {
+        if (active) {
+          setError(err instanceof Error ? err.message : "Failed to load leaderboards");
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const filtered = useMemo(() => {

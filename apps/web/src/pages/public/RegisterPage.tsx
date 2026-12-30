@@ -108,6 +108,20 @@ export function RegisterPage() {
       return;
     }
 
+    for (const field of form.fields) {
+      if (!field.required) continue;
+      const val = answers[field.name];
+      if (field.type === "checkbox") {
+        if (val !== true) {
+          setSubmitError(`Please check the required field "${field.label}".`);
+          return;
+        }
+      } else if (String(val ?? "").trim().length === 0) {
+        setSubmitError(`Please complete the required field "${field.label}".`);
+        return;
+      }
+    }
+
     setSubmitting(true);
     try {
       const res = await api.public.submitForm(form.slug, {
@@ -382,7 +396,10 @@ export function RegisterPage() {
                           }
                           className="mt-1 h-4 w-4 accent-[var(--op-primary)]"
                         />
-                        <span>{field.label}</span>
+                        <span>
+                          {field.label}
+                          {field.required ? " *" : ""}
+                        </span>
                       </label>
                     );
                   }
@@ -391,6 +408,7 @@ export function RegisterPage() {
                       <label key={field.name} className="block">
                         <span className="mb-1 block text-xs font-semibold uppercase tracking-wider text-slate-300">
                           {field.label}
+                          {field.required ? " *" : ""}
                         </span>
                         <textarea
                           rows={2}

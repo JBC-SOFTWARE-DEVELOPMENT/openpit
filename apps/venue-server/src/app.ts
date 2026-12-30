@@ -192,10 +192,10 @@ export async function createVenueServer(
       : existsSync(DEFAULT_WEB_DIST_PATH)
         ? DEFAULT_WEB_DIST_PATH
         : undefined;
-  const hasStaticRoot = Boolean(staticRoot && existsSync(staticRoot));
-  const hasStaticSpa = Boolean(staticRoot && hasStaticRoot && existsSync(join(staticRoot, "index.html")));
+  const hasStaticRoot = staticRoot !== undefined && existsSync(staticRoot);
+  const hasStaticSpa = hasStaticRoot && existsSync(join(staticRoot, "index.html"));
 
-  if (hasStaticRoot && staticRoot) {
+  if (hasStaticRoot) {
     await app.register(fastifyStatic, {
       root: staticRoot,
       prefix: "/",
@@ -204,19 +204,36 @@ export async function createVenueServer(
   }
 
   app.setNotFoundHandler((request, reply) => {
-    const urlPath = (request.url ?? "/").split("?")[0] ?? "/";
+    const rawPath = (request.url ?? "/").split("?")[0] ?? "/";
+    let decodedPath: string;
+    try {
+      decodedPath = decodeURIComponent(rawPath);
+    } catch {
+      return reply.code(404).send({
+        error: `Route ${request.method}:${request.url} not found`,
+        code: "NOT_FOUND",
+      });
+    }
+    const lowerPath = decodedPath.replace(/\\/g, "/").toLowerCase();
+    const hasTraversal = lowerPath.split("/").includes("..");
     const isReservedPrefix =
-      urlPath === "/api" ||
-      urlPath.startsWith("/api/") ||
-      urlPath === "/ws" ||
-      urlPath.startsWith("/ws/") ||
-      urlPath === "/mcp" ||
-      urlPath.startsWith("/mcp/");
+      lowerPath === "/api" ||
+      lowerPath.startsWith("/api/") ||
+      lowerPath === "/ws" ||
+      lowerPath.startsWith("/ws/") ||
+      lowerPath === "/mcp" ||
+      lowerPath.startsWith("/mcp/");
     const isStaticAssetRequest =
-      urlPath.startsWith("/assets/") || STATIC_ASSET_EXT_RE.test(urlPath);
+      lowerPath.startsWith("/assets/") || STATIC_ASSET_EXT_RE.test(lowerPath);
     const isBrowserNav = request.method === "GET" || request.method === "HEAD";
 
-    if (hasStaticSpa && isBrowserNav && !isReservedPrefix && !isStaticAssetRequest) {
+    if (
+      hasStaticSpa &&
+      isBrowserNav &&
+      !hasTraversal &&
+      !isReservedPrefix &&
+      !isStaticAssetRequest
+    ) {
       return reply.code(200).type("text/html; charset=utf-8").sendFile("index.html");
     }
 

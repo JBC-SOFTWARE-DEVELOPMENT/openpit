@@ -88,6 +88,13 @@ describe("static SPA serving and fallback", () => {
     expect(postRes.statusCode).toBe(404);
     expect(postRes.headers["content-type"]).toContain("application/json");
 
+    const exactReserved = ["/api", "/ws", "/mcp", "/API/v1/x", "/%61pi/secret", "/assets/missing.%6as", "/..%2fpackage.json"];
+    for (const url of exactReserved) {
+      const res = await server.app.inject({ method: "GET", url });
+      expect(res.statusCode, `GET ${url}`).toBe(404);
+      expect(res.headers["content-type"], `GET ${url} content-type`).toContain("application/json");
+    }
+
     const healthRes = await server.app.inject({ method: "GET", url: "/api/v1/health" });
     expect(healthRes.statusCode).toBe(200);
     expect(healthRes.headers["content-type"]).toContain("application/json");

@@ -2,10 +2,11 @@
  * Copyright (c) 2026 JBC Software Development LLC & OpenPit Contributors
  * SPDX-License-Identifier: MIT
  */
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider, VenueProvider } from "../src/lib/context.js";
+import { extractPressedGamepadActions, useGamepadNavigation } from "../src/lib/gamepad.js";
 import { samplePointOnSpline } from "../src/lib/track-map.js";
 import { safeAssetUrl } from "../src/lib/validation.js";
 import { mergeRigUpdate } from "../src/lib/ws.js";
@@ -891,3 +892,326 @@ describe("Public pages", () => {
     );
   });
 });
+
+describe("Task 10 review regressions", () => {
+  it("preserves Out of Lives score card and topSpeedKmh across subsequent rig.updated idle and scrubs ?token=", async () => {
+    window.history.replaceState({}, "", "/rig/rig-7?token=secret-rig-tok");
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/public/venue")) {
+        return jsonResponse({ venue: { name: "Apex", slug: "apex" } });
+      }
+      if (url.endsWith("/api/v1/rigs/rig-7")) {
+        expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer secret-rig-tok");
+        return jsonResponse({
+          rig: {
+            id: "rig-7",
+            name: "Bay 7",
+            zone: "main",
+            number: 7,
+            status: "running",
+            launcherPolicy: "full_self_service",
+            activeSim: "ac",
+            activeSessionId: "sess-traffic-1",
+            enabled: true,
+            createdAt: "2026-12-30T10:00:00Z",
+            updatedAt: "2026-12-30T12:00:00Z",
+          },
+        });
+      }
+      if (url.endsWith("/api/v1/rigs/rig-7/policy")) {
+        return jsonResponse({
+          rigId: "rig-7",
+          launcherPolicy: "full_self_service",
+          override: null,
+          venueDefault: "full_self_service",
+        });
+      }
+      if (url.endsWith("/api/v1/presets")) return jsonResponse({ presets: [] });
+      if (url.endsWith("/api/v1/public/groups")) return jsonResponse({ groups: [] });
+      return jsonResponse({}, 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderRoutes(<RigLauncherPage />, "/rig/:rigId", "/rig/rig-7?token=secret-rig-tok");
+
+    await waitFor(() => {
+      expect(window.location.search).not.toContain("token=");
+      expect(screen.getByText("Bay 7")).toBeInTheDocument();
+    });
+
+    const ws = mockSockets[0]!;
+    await act(async () => {
+      ws.emit({
+        type: "telemetry.batch",
+        sentAtMs: Date.now(),
+        frames: [
+          {
+            rigId: "rig-7",
+            sim: "ac",
+            timestampMs: Date.now(),
+            trackSlug: "shutoko",
+            carSlug: "ks_nissan_gtr",
+            speedKmh: 312,
+            rpm: 8200,
+            gear: 6,
+            throttle: 1,
+            brake: 0,
+            steer: 0,
+            lapNumber: 1,
+            currentLapMs: 60_000,
+            lastLapMs: null,
+            bestLapMs: null,
+            sectorIndex: 1,
+            normalizedSplinePos: 0.4,
+            worldX: 0,
+            worldZ: 0,
+            isValidLap: true,
+            inPit: false,
+            flags: [],
+          },
+        ],
+      });
+    });
+
+    // lives_exhausted shows Score Card immediately EVEN BEFORE rig.updated flips to idle
+    await act(async () => {
+      ws.emit({
+        type: "traffic.updated",
+        event: {
+          sessionId: "sess-traffic-1",
+          rigId: "rig-7",
+          type: "lives_exhausted",
+          pointsDelta: 0,
+          totalScore: 42_000,
+          combo: 9,
+          livesRemaining: 0,
+          speedKmh: 312,
+          timestampMs: Date.now(),
+        },
+      });
+    });
+
+    expect(await screen.findByText(/Out of Lives/i)).toBeInTheDocument();
+    expect(screen.getByText("312 km/h")).toBeInTheDocument();
+    expect(screen.getByText("42,000")).toBeInTheDocument();
+
+    // Subsequent rig.updated idle must NOT overwrite "Out of Lives" or zero topSpeedKmh
+    await act(async () => {
+      ws.emit({
+        type: "rig.updated",
+        rig: {
+          id: "rig-7",
+          name: "Bay 7",
+          zone: "main",
+          number: 7,
+          status: "idle",
+          launcherPolicy: "full_self_service",
+          activeSim: null,
+          activeSessionId: null,
+          enabled: true,
+          createdAt: "2026-12-30T10:00:00Z",
+          updatedAt: "2026-12-30T12:10:00Z",
+        },
+      });
+    });
+
+    expect(screen.getByText(/Out of Lives/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Session Complete/i)).not.toBeInTheDocument();
+    expect(screen.getByText("312 km/h")).toBeInTheDocument();
+    window.history.replaceState({}, "", "/");
+  });
+
+  it("clears stale telemetry and traffic in LiveTrackTvPage on rig idle and computes bestLapGap across all rows", async () => {
+    window.history.replaceState({}, "", "/tv/live?token=tv-secret&zone=main");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/api/v1/public/venue")) {
+          return jsonResponse({ venue: { name: "Apex", slug: "apex" } });
+        }
+        if (url.endsWith("/api/v1/public/leaderboards")) {
+          return jsonResponse({ leaderboards: [] });
+        }
+        if (url.includes("/api/v1/rigs")) {
+          return jsonResponse({
+            rigs: [
+              { id: "rig-1", name: "Bay Alpha", zone: "main", number: 1, status: "running", launcherPolicy: "locked_to_staff", enabled: true, createdAt: "", updatedAt: "" },
+            ],
+          });
+        }
+        return jsonResponse({}, 404);
+      }),
+    );
+
+    renderRoutes(<LiveTrackTvPage />, "/tv/live", "/tv/live?token=tv-secret&zone=main");
+
+    await waitFor(() => {
+      expect(window.location.search).not.toContain("token=");
+      expect(window.location.search).toContain("zone=main");
+    });
+
+    const ws = mockSockets[0]!;
+    await act(async () => {
+      ws.emit({
+        type: "telemetry.batch",
+        sentAtMs: Date.now(),
+        frames: [
+          {
+            rigId: "rig-1", sim: "ac", timestampMs: Date.now(), trackSlug: "monza", carSlug: "gt3",
+            speedKmh: 200, rpm: 7000, gear: 4, throttle: 1, brake: 0, steer: 0,
+            lapNumber: 3, currentLapMs: 10_000, lastLapMs: 105_000, bestLapMs: 105_000,
+            sectorIndex: 0, normalizedSplinePos: 0.2, worldX: 0, worldZ: 0, isValidLap: true, inPit: false, flags: [],
+          },
+          {
+            rigId: "rig-2", sim: "ac", timestampMs: Date.now(), trackSlug: "monza", carSlug: "gt3",
+            speedKmh: 240, rpm: 7500, gear: 5, throttle: 1, brake: 0, steer: 0,
+            lapNumber: 2, currentLapMs: 20_000, lastLapMs: 102_000, bestLapMs: 102_000,
+            sectorIndex: 1, normalizedSplinePos: 0.5, worldX: 0, worldZ: 0, isValidLap: true, inPit: false, flags: [],
+          },
+        ],
+      });
+      ws.emit({
+        type: "incident.recorded",
+        incident: {
+          id: "inc-alpha", sessionId: "s1", rigId: "rig-1", sim: "ac",
+          type: "off_track", severity: "minor", timestampMs: Date.now(),
+        },
+      });
+    });
+
+    // Fastest bestLapMs is rig-2 (102_000), so rig-1 shows +3.000 gap
+    expect(await screen.findByText("+3.000")).toBeInTheDocument();
+    // Incident banner uses initialRigs fallback name "Bay Alpha"
+    expect(screen.getAllByText("Bay Alpha").length).toBeGreaterThanOrEqual(2);
+
+    // Flip both rigs idle -> LiveTrackTvPage clears stale telemetry and returns to Track Clear
+    await act(async () => {
+      ws.emit({
+        type: "rig.updated",
+        rig: { id: "rig-1", name: "Bay Alpha", zone: "main", number: 1, status: "idle", launcherPolicy: "locked_to_staff", activeSessionId: null, enabled: true, createdAt: "", updatedAt: "" },
+      });
+      ws.emit({
+        type: "rig.updated",
+        rig: { id: "rig-2", name: "Bay Beta", zone: "main", number: 2, status: "idle", launcherPolicy: "locked_to_staff", activeSessionId: null, enabled: true, createdAt: "", updatedAt: "" },
+      });
+    });
+
+    expect(await screen.findByText(/Track Clear/i)).toBeInTheDocument();
+    expect(screen.queryByTestId("car-marker-rig-1")).not.toBeInTheDocument();
+    window.history.replaceState({}, "", "/");
+  });
+
+  it("validates required custom fields (textarea and checkbox) under noValidate in RegisterPage", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/public/venue")) {
+        return jsonResponse({ venue: { name: "Apex", slug: "apex" } });
+      }
+      if (url.endsWith("/api/v1/public/forms/custom-req")) {
+        return jsonResponse({
+          form: {
+            id: "f-2",
+            slug: "custom-req",
+            title: "Custom Check-In",
+            intro: null,
+            imageUrl: null,
+            waiverText: "Release.",
+            waiverVersion: "1.0",
+            fields: [
+              { name: "emergencyNote", label: "Emergency Contact", type: "textarea", required: true },
+              { name: "rulesAck", label: "Accept Track Rules", type: "checkbox", required: true },
+            ],
+            sponsorName: null,
+            active: true,
+          },
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderRoutes(<RegisterPage />, "/register/:slug", "/register/custom-req");
+
+    expect(await screen.findByText("Custom Check-In")).toBeInTheDocument();
+    expect(screen.getByText(/Emergency Contact \*/)).toBeInTheDocument();
+    expect(screen.getByText(/Accept Track Rules \*/)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Display Name/i), { target: { value: "Alex" } });
+    fireEvent.click(screen.getByLabelText(/I have read and accept waiver version 1\.0/i));
+
+    // Missing required textarea -> blocked
+    fireEvent.click(screen.getByRole("button", { name: /Complete Check-In/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Emergency Contact/i);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/submit"))).toBe(false);
+
+    // Fill textarea, leave required checkbox unchecked -> blocked
+    fireEvent.change(screen.getByLabelText(/Emergency Contact/i), { target: { value: "Mom 555-0100" } });
+    fireEvent.click(screen.getByRole("button", { name: /Complete Check-In/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Accept Track Rules/i);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/submit"))).toBe(false);
+  });
+
+  it("extracts gamepad actions and enforces repeat cooldown via useGamepadNavigation", () => {
+    const pad = {
+      connected: true,
+      buttons: Array.from({ length: 16 }, (_, idx) => ({
+        pressed: idx === 12 || idx === 0 || idx === 9,
+        value: idx === 12 || idx === 0 || idx === 9 ? 1 : 0,
+      })),
+      axes: [0.8, 0],
+    } as unknown as Gamepad;
+
+    const actions = extractPressedGamepadActions(pad);
+    expect(actions.has("up")).toBe(true);
+    expect(actions.has("right")).toBe(true);
+    expect(actions.has("confirm")).toBe(true);
+    expect(actions.has("menu")).toBe(true);
+    expect(actions.has("back")).toBe(false);
+
+    const rafCallbacks: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    Object.defineProperty(navigator, "getGamepads", {
+      configurable: true,
+      value: () => [pad],
+    });
+
+    const onAction = vi.fn();
+    renderHook(() =>
+      useGamepadNavigation({
+        onAction,
+        enabled: true,
+        repeatDelayMs: 400,
+        repeatIntervalMs: 150,
+      }),
+    );
+
+    const flush = () => {
+      const next = rafCallbacks.shift();
+      next?.(now);
+    };
+
+    // Initial edge fires all 4
+    flush();
+    expect(onAction).toHaveBeenCalledTimes(4);
+
+    // Before repeat delay (t=200ms): no repeats
+    now = 200;
+    flush();
+    expect(onAction).toHaveBeenCalledTimes(4);
+
+    // After repeat delay (t=450ms): ONLY directional actions (up, right) repeat, NOT confirm/menu
+    now = 450;
+    flush();
+    const repeated = onAction.mock.calls.slice(4).map(([action]) => action);
+    expect(repeated.sort()).toEqual(["right", "up"]);
+  });
+});
+

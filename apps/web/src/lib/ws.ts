@@ -41,6 +41,7 @@ export interface UseVenueStreamOptions {
   token?: string | null;
   enabled?: boolean;
   onInputNav?: (event: RigInputNavEvent) => void;
+  onTrafficEvent?: (event: TrafficScoreEvent) => void;
 }
 
 export interface VenueStreamState {
@@ -89,7 +90,15 @@ function buildWsUrl(options: UseVenueStreamOptions): string {
 }
 
 export function useVenueStream(options: UseVenueStreamOptions = {}): VenueStreamState {
-  const { channel = "all", sessionId, zone, token, enabled = true, onInputNav } = options;
+  const {
+    channel = "all",
+    sessionId,
+    zone,
+    token,
+    enabled = true,
+    onInputNav,
+    onTrafficEvent,
+  } = options;
   const [connected, setConnected] = useState(false);
   const [telemetryByRig, setTelemetryByRig] = useState<Record<string, TelemetryFrame>>({});
   const [trafficByRig, setTrafficByRig] = useState<Record<string, TrafficScoreEvent>>({});
@@ -106,8 +115,11 @@ export function useVenueStream(options: UseVenueStreamOptions = {}): VenueStream
   const retryRef = useRef(0);
   const timerRef = useRef<number | null>(null);
   const navSeqRef = useRef(0);
+  const latestRigsRef = useRef<Record<string, Rig>>({});
   const onInputNavRef = useRef(onInputNav);
   onInputNavRef.current = onInputNav;
+  const onTrafficEventRef = useRef(onTrafficEvent);
+  onTrafficEventRef.current = onTrafficEvent;
 
   useEffect(() => {
     retryRef.current = 0;
@@ -202,9 +214,31 @@ export function useVenueStream(options: UseVenueStreamOptions = {}): VenueStream
 
         const msg = raw as LiveBroadcastMessage;
         switch (msg.type) {
-          case "rig.updated":
-            setLatestRigs((prev) => ({ ...prev, [msg.rig.id]: msg.rig }));
+          case "rig.updated": {
+            const prevRig = latestRigsRef.current[msg.rig.id];
+            const shouldClearPerSession =
+              msg.rig.status === "idle" ||
+              msg.rig.status === "offline" ||
+              (prevRig !== undefined &&
+                (prevRig.activeSessionId ?? null) !== (msg.rig.activeSessionId ?? null));
+            latestRigsRef.current = { ...latestRigsRef.current, [msg.rig.id]: msg.rig };
+            setLatestRigs(latestRigsRef.current);
+            if (shouldClearPerSession) {
+              setTelemetryByRig((prev) => {
+                if (!(msg.rig.id in prev)) return prev;
+                const next = { ...prev };
+                delete next[msg.rig.id];
+                return next;
+              });
+              setTrafficByRig((prev) => {
+                if (!(msg.rig.id in prev)) return prev;
+                const next = { ...prev };
+                delete next[msg.rig.id];
+                return next;
+              });
+            }
             break;
+          }
           case "telemetry.batch":
             setTelemetryByRig((prev) => {
               const next = { ...prev };
@@ -216,6 +250,7 @@ export function useVenueStream(options: UseVenueStreamOptions = {}): VenueStream
             break;
           case "traffic.updated":
             setTrafficByRig((prev) => ({ ...prev, [msg.event.rigId]: msg.event }));
+            onTrafficEventRef.current?.(msg.event);
             break;
           case "lap.completed":
             setRecentLaps((prev) => [msg.lap, ...prev].slice(0, 50));
