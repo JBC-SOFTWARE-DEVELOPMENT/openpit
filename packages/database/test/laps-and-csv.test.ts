@@ -203,6 +203,11 @@ describe("LapRepository editing, versioning, bulk updates, and CSV export", () =
       expect(csv).toContain(`"'=CMD|""calc""!A0"`);
       expect(csv).toContain("'=BAD_REASON()");
       expect(csv).toContain(`"Max, ""Flying"" Dutchman"`);
+
+      // limit: 0 must return empty array / header-only CSV, not unlimited
+      expect(lapRepo.listLaps({ limit: 0 })).toEqual([]);
+      const headerOnlyCsv = lapRepo.exportLapsCsv({ limit: 0 });
+      expect(headerOnlyCsv.split("\r\n")).toHaveLength(1);
     } finally {
       db.close();
     }

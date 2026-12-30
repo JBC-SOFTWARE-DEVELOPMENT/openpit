@@ -207,9 +207,18 @@ export class LeaderboardRepository {
     board: LeaderboardRecord,
     options?: LeaderboardQueryOptions,
   ): LeaderboardQueryEntry[] {
-    const filters: LeaderboardFilters = { ...board.filters, ...options };
-    const includeGlobal = options?.includeGlobalTimes ?? board.includeGlobalTimes;
-    const maxRows = options?.maxRows ?? board.maxRows;
+    const definedOptions: Partial<LeaderboardQueryOptions> = {};
+    if (options) {
+      for (const [key, value] of Object.entries(options)) {
+        if (value !== undefined) {
+          (definedOptions as Record<string, unknown>)[key] = value;
+        }
+      }
+    }
+    const filters: LeaderboardFilters = { ...board.filters, ...definedOptions };
+    const includeGlobal = definedOptions.includeGlobalTimes ?? board.includeGlobalTimes;
+    const maxRows = definedOptions.maxRows ?? board.maxRows;
+    if (maxRows <= 0) return [];
 
     if (board.mode === "traffic") {
       return this.queryTrafficBoard(filters, maxRows);

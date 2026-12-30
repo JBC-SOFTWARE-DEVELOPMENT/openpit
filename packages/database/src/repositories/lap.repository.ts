@@ -216,8 +216,8 @@ export class LapRepository {
 
   listLaps(filter?: LapFilter): LapRecord[] {
     const { where, params } = buildLapWhere(filter);
-    const limitSql = filter?.limit ? "LIMIT ?" : "";
-    if (filter?.limit) {
+    const limitSql = filter?.limit !== undefined ? "LIMIT ?" : "";
+    if (filter?.limit !== undefined) {
       params.push(filter.limit);
     }
     return asRows(
@@ -306,8 +306,8 @@ export class LapRepository {
 
   exportLapsCsv(filter?: LapFilter): string {
     const { where, params } = buildLapWhere(filter);
-    const limitSql = filter?.limit ? "LIMIT ?" : "";
-    if (filter?.limit) {
+    const limitSql = filter?.limit !== undefined ? "LIMIT ?" : "";
+    if (filter?.limit !== undefined) {
       params.push(filter.limit);
     }
 

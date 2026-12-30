@@ -351,7 +351,7 @@ export class VenueRepository {
       .prepare(
         `UPDATE device_pairings
          SET token_hash = ?, paired_at = ?, pairing_code = NULL, pairing_expires_at = NULL
-         WHERE id = ?`,
+         WHERE id = ? AND revoked_at IS NULL AND paired_at IS NULL`,
       )
       .run(tokenHash, pairedAt, id);
     if (result.changes === 0) return null;

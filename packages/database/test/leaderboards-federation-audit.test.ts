@@ -401,6 +401,251 @@ describe("AuditRepository approvals and strictly append-only audit logs", () => 
         db.prepare("UPDATE ai_audit_logs SET outcome = ? WHERE id = ?").run("tampered", log.id),
       ).toThrow();
       expect(() => db.prepare("DELETE FROM ai_audit_logs WHERE id = ?").run(log.id)).toThrow();
+
+      // limit: 0 must return empty array, not unlimited
+      expect(auditRepo.listLogs({ limit: 0 })).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("enforces valid ai_action_approvals state transitions in SQL", () => {
+    const db = openVenueDatabase(":memory:");
+    try {
+      const auditRepo = new AuditRepository(db);
+
+      const app1 = auditRepo.createApproval({
+        toolName: "rig.restart",
+        args: { rigId: "r-1" },
+        impactSummary: "Restart rig 1",
+      });
+      // Cannot jump directly from pending -> executed
+      expect(auditRepo.resolveApproval(app1.id, { status: "executed" })).toBeNull();
+      expect(auditRepo.getApprovalById(app1.id)?.status).toBe("pending");
+
+      const approved = auditRepo.resolveApproval(app1.id, {
+        status: "approved",
+        resolvedBy: "admin-1",
+      });
+      expect(approved?.status).toBe("approved");
+      // Cannot transition approved -> rejected or approved -> expired
+      expect(auditRepo.resolveApproval(app1.id, { status: "rejected" })).toBeNull();
+      expect(auditRepo.resolveApproval(app1.id, { status: "expired" })).toBeNull();
+
+      const executed = auditRepo.resolveApproval(app1.id, {
+        status: "executed",
+        result: { ok: true },
+      });
+      expect(executed?.status).toBe("executed");
+      // Cannot transition executed -> approved
+      expect(auditRepo.resolveApproval(app1.id, { status: "approved" })).toBeNull();
+      expect(auditRepo.getApprovalById(app1.id)?.status).toBe("executed");
+
+      const app2 = auditRepo.createApproval({
+        toolName: "session.cancel",
+        args: { sessionId: "s-2" },
+        impactSummary: "Cancel session",
+      });
+      expect(auditRepo.resolveApproval(app2.id, { status: "rejected" })?.status).toBe("rejected");
+      expect(auditRepo.resolveApproval(app2.id, { status: "approved" })).toBeNull();
+      expect(auditRepo.getApprovalById(app2.id)?.status).toBe("rejected");
+
+      const app3 = auditRepo.createApproval({
+        toolName: "session.cancel",
+        args: { sessionId: "s-3" },
+        impactSummary: "Cancel session",
+      });
+      expect(auditRepo.resolveApproval(app3.id, { status: "expired" })?.status).toBe("expired");
+      expect(auditRepo.resolveApproval(app3.id, { status: "approved" })).toBeNull();
+      expect(auditRepo.getApprovalById(app3.id)?.status).toBe("expired");
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("FederationRepository review hardening", () => {
+  it("rejects unknown eventType, guards delivered/dead states, leases claimed batches, and respects limit: 0", () => {
+    const db = openVenueDatabase(":memory:");
+    try {
+      const fedRepo = new FederationRepository(db);
+      fedRepo.createPeer({
+        hubName: "Main Hub",
+        hubUrl: "https://hub.openpit.local",
+        venueSlug: "miami",
+        sharedSecret: "secret-1",
+      });
+
+      // Unknown eventType must throw to prevent zero-PII bypass
+      expect(() =>
+        fedRepo.enqueueForAllPeers({
+          eventId: "evt-unknown",
+          eventType: "driver.sync" as "lap.upsert",
+          entityId: "drv-1",
+          payload: { email: "leak@example.com" },
+        }),
+      ).toThrow(/eventType|Unsupported/i);
+
+      const payload = {
+        eventId: "evt-lease",
+        version: 1,
+        venueSlug: "miami",
+        driverPublicId: "pub-1",
+        driverHandle: "racer1",
+        sim: "ac" as const,
+        trackSlug: "monza",
+        carSlug: "gt3_ferrari",
+        lapTimeMs: 108000,
+        sectorTimesMs: [35000, 36000, 37000],
+        isValid: true,
+        verifiedContent: true,
+        fixedSetup: false,
+        assistsUsed: [],
+        recordedAt: "2026-12-30T00:00:00.000Z",
+      };
+
+      fedRepo.enqueueForAllPeers({
+        eventId: "evt-lease",
+        eventType: "lap.upsert",
+        entityId: "lap-lease",
+        payload,
+        nextRetryAt: "2026-12-30T00:00:00.000Z",
+      });
+
+      // First claim leases the row forward by 60_000ms
+      const claimed1 = fedRepo.claimPendingBatch(10, "2026-12-30T00:00:05.000Z");
+      expect(claimed1).toHaveLength(1);
+      expect(claimed1[0].nextRetryAt).toBe("2026-12-30T00:01:05.000Z");
+
+      // Immediate second claim must return empty
+      const claimed2 = fedRepo.claimPendingBatch(10, "2026-12-30T00:00:10.000Z");
+      expect(claimed2).toEqual([]);
+
+      // After lease expires it becomes claimable again
+      const claimed3 = fedRepo.claimPendingBatch(10, "2026-12-30T00:01:05.000Z");
+      expect(claimed3).toHaveLength(1);
+
+      // Deliver and ensure late markFailed is ignored
+      const delivered = fedRepo.markDelivered(claimed3[0].id);
+      expect(delivered?.status).toBe("delivered");
+      expect(fedRepo.markFailed(claimed3[0].id, "late network error")).toBeNull();
+      expect(fedRepo.getOutboxById(claimed3[0].id)?.status).toBe("delivered");
+      expect(fedRepo.getOutboxById(claimed3[0].id)?.attempts).toBe(0);
+      expect(fedRepo.getOutboxById(claimed3[0].id)?.lastError).toBeNull();
+
+      // Dead row ignores late markDelivered and markFailed
+      const [deadCandidate] = fedRepo.enqueueForAllPeers({
+        eventId: "evt-dead",
+        eventType: "lap.retract",
+        entityId: "lap-dead",
+        payload: {
+          eventId: "evt-dead",
+          version: 2,
+          venueSlug: "miami",
+          lapId: "lap-dead",
+          reason: "cut",
+          retractedAt: "2026-12-30T00:00:00.000Z",
+        },
+        nextRetryAt: "2026-12-30T00:00:00.000Z",
+      });
+      fedRepo.markFailed(deadCandidate.id, "fatal", { maxAttempts: 1 });
+      expect(fedRepo.getOutboxById(deadCandidate.id)?.status).toBe("dead");
+      expect(fedRepo.markDelivered(deadCandidate.id)).toBeNull();
+      expect(fedRepo.markFailed(deadCandidate.id, "again")).toBeNull();
+      expect(fedRepo.getOutboxById(deadCandidate.id)?.attempts).toBe(1);
+
+      // queryGlobalCache respects limit: 0
+      fedRepo.upsertGlobalCacheEntry({
+        id: "gc-1",
+        hubId: "hub-1",
+        venueSlug: "london",
+        venueName: "London Sim",
+        driverPublicId: "pub-l",
+        driverHandle: "oliver",
+        sim: "ac",
+        trackSlug: "monza",
+        carSlug: "gt3_ferrari",
+        lapTimeMs: 108500,
+        recordedAt: "2026-12-30T00:00:00.000Z",
+      });
+      expect(fedRepo.queryGlobalCache({ limit: 0 })).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("LeaderboardRepository undefined option merging and maxRows: 0", () => {
+  it("preserves board filters when option keys are explicitly undefined and returns [] when maxRows <= 0", () => {
+    const db = openVenueDatabase(":memory:");
+    try {
+      const rigRepo = new RigRepository(db);
+      const driverRepo = new DriverRepository(db);
+      const sessionRepo = new SessionRepository(db);
+      const lapRepo = new LapRepository(db);
+      const trafficRepo = new TrafficRepository(db);
+      const boardRepo = new LeaderboardRepository(db);
+
+      const rig = rigRepo.createRig({ name: "Rig 1" });
+      const d1 = driverRepo.createDriver({ displayName: "One", handle: "one" });
+      const session = sessionRepo.createSession({
+        type: "solo",
+        mode: "hotlap",
+        status: "running",
+        sim: "ac",
+        trackSlug: "monza",
+        carSlug: "gt3_bmw",
+        durationMinutes: 10,
+      });
+
+      lapRepo.createLap({
+        sessionId: session.id,
+        rigId: rig.id,
+        driverId: d1.id,
+        sim: "ac",
+        trackSlug: "monza",
+        carSlug: "gt3_bmw",
+        lapNumber: 1,
+        lapTimeMs: 108000,
+      });
+      lapRepo.createLap({
+        sessionId: session.id,
+        rigId: rig.id,
+        driverId: d1.id,
+        sim: "ac",
+        trackSlug: "monza",
+        carSlug: "gt3_audi",
+        lapNumber: 1,
+        lapTimeMs: 107000,
+      });
+
+      trafficRepo.createRun({
+        sessionId: session.id,
+        rigId: rig.id,
+        driverId: d1.id,
+        sim: "ac",
+        trackSlug: "monza",
+        carSlug: "gt3_bmw",
+        score: 500,
+      });
+
+      const board = boardRepo.createBoard({
+        slug: "monza-bmw",
+        title: "Monza BMW",
+        mode: "laps",
+        filters: { sim: "ac", trackSlug: "monza", carSlug: "gt3_bmw" },
+      });
+
+      // Explicit undefined must NOT overwrite board.filters.carSlug
+      const rows = boardRepo.queryLeaderboard(board, { carSlug: undefined });
+      expect(rows).toHaveLength(1);
+      expect(rows[0].carSlug).toBe("gt3_bmw");
+
+      expect(boardRepo.queryLeaderboard(board, { maxRows: 0 })).toEqual([]);
+      expect(trafficRepo.listRuns({ limit: 0 })).toEqual([]);
+      expect(
+        trafficRepo.getLayoutLeaderboard({ sim: "ac", trackSlug: "monza", limit: 0 }),
+      ).toEqual([]);
     } finally {
       db.close();
     }

@@ -17,6 +17,7 @@ import {
 } from "../helpers.js";
 
 export type OutboxStatus = "pending" | "delivered" | "dead";
+export type OutboxEventType = "lap.upsert" | "lap.retract";
 
 export interface FederationPeerRecord {
   id: string;
@@ -60,7 +61,7 @@ export interface FederationOutboxRecord {
   id: string;
   peerId: string;
   eventId: string;
-  eventType: string;
+  eventType: OutboxEventType;
   entityId: string;
   payload: Record<string, unknown>;
   status: OutboxStatus;
@@ -73,7 +74,7 @@ export interface FederationOutboxRecord {
 
 export interface EnqueueOutboxInput {
   eventId?: string;
-  eventType: string;
+  eventType: OutboxEventType;
   entityId: string;
   payload: Record<string, unknown>;
   onlyPublishLaps?: boolean;
@@ -153,7 +154,7 @@ function mapOutbox(row: SqlRow): FederationOutboxRecord {
     id: String(row.id),
     peerId: String(row.peer_id),
     eventId: String(row.event_id),
-    eventType: String(row.event_type),
+    eventType: row.event_type as OutboxEventType,
     entityId: String(row.entity_id),
     payload: parseJson<Record<string, unknown>>(row.payload_json as string | null, {}),
     status: row.status as OutboxStatus,
@@ -189,7 +190,7 @@ function mapGlobalCache(row: SqlRow): HubGlobalCacheRecord {
 }
 
 function validateOutboxPayload(
-  eventType: string,
+  eventType: OutboxEventType,
   payload: Record<string, unknown>,
 ): Record<string, unknown> {
   if (eventType === "lap.upsert") {
@@ -198,7 +199,7 @@ function validateOutboxPayload(
   if (eventType === "lap.retract") {
     return HubLapRetractionSchema.parse(payload) as Record<string, unknown>;
   }
-  return payload;
+  throw new Error(`Unsupported federation outbox eventType: ${String(eventType)}`);
 }
 
 export class FederationRepository {
@@ -349,17 +350,42 @@ export class FederationRepository {
     ).map(mapOutbox);
   }
 
-  claimPendingBatch(limit: number, referenceIso = nowIso()): FederationOutboxRecord[] {
-    return asRows(
-      this.db
-        .prepare(
-          `SELECT * FROM federation_outbox
-           WHERE status = 'pending' AND next_retry_at <= ?
-           ORDER BY next_retry_at ASC, created_at ASC
-           LIMIT ?`,
-        )
-        .all(referenceIso, limit),
-    ).map(mapOutbox);
+  claimPendingBatch(
+    limit: number,
+    referenceIso = nowIso(),
+    leaseMs = 60_000,
+  ): FederationOutboxRecord[] {
+    if (limit <= 0) return [];
+    const leaseUntilIso = new Date(Date.parse(referenceIso) + leaseMs).toISOString();
+
+    return withTransaction(this.db, () => {
+      const rows = asRows(
+        this.db
+          .prepare(
+            `SELECT * FROM federation_outbox
+             WHERE status = 'pending' AND next_retry_at <= ?
+             ORDER BY next_retry_at ASC, created_at ASC
+             LIMIT ?`,
+          )
+          .all(referenceIso, limit),
+      );
+      if (rows.length === 0) return [];
+
+      const leaseStmt = this.db.prepare(
+        `UPDATE federation_outbox
+         SET next_retry_at = ?
+         WHERE id = ? AND status = 'pending'`,
+      );
+      const claimed: FederationOutboxRecord[] = [];
+      for (const row of rows) {
+        const id = String(row.id);
+        const res = leaseStmt.run(leaseUntilIso, id);
+        if (res.changes > 0) {
+          claimed.push(mapOutbox({ ...row, next_retry_at: leaseUntilIso }));
+        }
+      }
+      return claimed;
+    });
   }
 
   markDelivered(id: string, deliveredAt = nowIso()): FederationOutboxRecord | null {
@@ -367,7 +393,7 @@ export class FederationRepository {
       .prepare(
         `UPDATE federation_outbox
          SET status = 'delivered', delivered_at = ?, last_error = NULL
-         WHERE id = ?`,
+         WHERE id = ? AND status = 'pending'`,
       )
       .run(deliveredAt, id);
     if (result.changes === 0) return null;
@@ -379,25 +405,28 @@ export class FederationRepository {
     error: string,
     options?: { maxAttempts?: number; retryDelayMs?: number; nowIso?: string },
   ): FederationOutboxRecord | null {
-    const current = this.getOutboxById(id);
-    if (!current) return null;
+    return withTransaction(this.db, () => {
+      const current = this.getOutboxById(id);
+      if (!current || current.status !== "pending") return null;
 
-    const maxAttempts = options?.maxAttempts ?? 5;
-    const baseDelayMs = options?.retryDelayMs ?? 5000;
-    const baseTimeMs = Date.parse(options?.nowIso ?? nowIso());
-    const attempts = current.attempts + 1;
-    const isDead = attempts >= maxAttempts;
-    const delayMs = baseDelayMs * Math.pow(2, attempts - 1);
-    const nextRetryAt = new Date(baseTimeMs + delayMs).toISOString();
+      const maxAttempts = options?.maxAttempts ?? 5;
+      const baseDelayMs = options?.retryDelayMs ?? 5000;
+      const baseTimeMs = Date.parse(options?.nowIso ?? nowIso());
+      const attempts = current.attempts + 1;
+      const isDead = attempts >= maxAttempts;
+      const delayMs = baseDelayMs * Math.pow(2, attempts - 1);
+      const nextRetryAt = new Date(baseTimeMs + delayMs).toISOString();
 
-    this.db
-      .prepare(
-        `UPDATE federation_outbox
-         SET attempts = ?, last_error = ?, status = ?, next_retry_at = ?
-         WHERE id = ?`,
-      )
-      .run(attempts, error, isDead ? "dead" : "pending", nextRetryAt, id);
-    return this.getOutboxById(id);
+      const result = this.db
+        .prepare(
+          `UPDATE federation_outbox
+           SET attempts = ?, last_error = ?, status = ?, next_retry_at = ?
+           WHERE id = ? AND status = 'pending'`,
+        )
+        .run(attempts, error, isDead ? "dead" : "pending", nextRetryAt, id);
+      if (result.changes === 0) return null;
+      return this.getOutboxById(id);
+    });
   }
 
   upsertGlobalCacheEntry(input: UpsertGlobalCacheInput): HubGlobalCacheRecord {
@@ -481,8 +510,8 @@ export class FederationRepository {
       params.push(filter.carClass);
     }
     const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
-    const limitSql = filter?.limit ? "LIMIT ?" : "";
-    if (filter?.limit) params.push(filter.limit);
+    const limitSql = filter?.limit !== undefined ? "LIMIT ?" : "";
+    if (filter?.limit !== undefined) params.push(filter.limit);
     return asRows(
       this.db
         .prepare(`SELECT * FROM hub_global_cache ${where} ORDER BY lap_time_ms ASC ${limitSql}`)

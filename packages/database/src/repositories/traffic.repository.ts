@@ -214,8 +214,8 @@ export class TrafficRepository {
       params.push(boolToInt(filter.isValid));
     }
     const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
-    const limitSql = filter?.limit ? "LIMIT ?" : "";
-    if (filter?.limit) params.push(filter.limit);
+    const limitSql = filter?.limit !== undefined ? "LIMIT ?" : "";
+    if (filter?.limit !== undefined) params.push(filter.limit);
     return asRows(
       this.db
         .prepare(`SELECT * FROM traffic_runs ${where} ORDER BY started_at DESC ${limitSql}`)
@@ -230,6 +230,9 @@ export class TrafficRepository {
     includeEventGuests?: boolean;
     limit?: number;
   }): TrafficLeaderboardRow[] {
+    const max = filter.limit ?? 50;
+    if (max <= 0) return [];
+
     const clauses = ["t.is_valid = 1", "t.sim = ?", "t.track_slug = ?"];
     const params: SQLInputValue[] = [filter.sim, filter.trackSlug];
     if (filter.carSlug) {
@@ -261,7 +264,6 @@ export class TrafficRepository {
 
     const bestByDriver = new Set<string>();
     const results: TrafficLeaderboardRow[] = [];
-    const max = filter.limit ?? 50;
 
     for (const row of rows) {
       const driverKey = row.driver_id ? String(row.driver_id) : `run:${String(row.id)}`;

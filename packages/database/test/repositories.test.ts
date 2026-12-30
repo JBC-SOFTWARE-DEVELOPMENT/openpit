@@ -49,7 +49,20 @@ describe("Venue, Rig, Driver, Session, OpenTrack, Competition, and Integration r
       expect(repo.getDevicePairingByCode("AB12CD")?.id).toBe(pairing.id);
       const paired = repo.completeDevicePairing(pairing.id, "tv-tok-hash");
       expect(paired?.tokenHash).toBe("tv-tok-hash");
+      // Cannot re-pair an already-paired device
+      expect(repo.completeDevicePairing(pairing.id, "tv-tok-hijack")).toBeNull();
+      expect(repo.getDevicePairingById(pairing.id)?.tokenHash).toBe("tv-tok-hash");
       expect(repo.revokeDevicePairing(pairing.id)?.revokedAt).toBeTruthy();
+
+      // Cannot pair a revoked device
+      const revokedPairing = repo.createDevicePairing({
+        kind: "kiosk",
+        label: "Front Kiosk",
+        pairingCode: "XY99ZZ",
+      });
+      repo.revokeDevicePairing(revokedPairing.id);
+      expect(repo.completeDevicePairing(revokedPairing.id, "kiosk-tok")).toBeNull();
+      expect(repo.getDevicePairingById(revokedPairing.id)?.tokenHash).toBeNull();
 
       const key = repo.createApiKey({
         label: "MCP Key",

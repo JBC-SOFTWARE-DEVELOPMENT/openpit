@@ -1,5 +1,5 @@
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
-import { asRow, asRows, newId, nowIso, parseJson, type SqlRow } from "../helpers.js";
+import { asRow, asRows, newId, nowIso, parseJson, withTransaction, type SqlRow } from "../helpers.js";
 
 export type ApprovalStatus = "pending" | "approved" | "rejected" | "executed" | "expired";
 export type ResolvedApprovalStatus = Exclude<ApprovalStatus, "pending">;
@@ -130,32 +130,45 @@ export class AuditRepository {
     id: string,
     input: ResolveApprovalInput,
   ): AiActionApprovalRecord | null {
-    const current = this.getApprovalById(id);
-    if (!current) return null;
+    const allowedFrom: Record<ResolvedApprovalStatus, ApprovalStatus> = {
+      approved: "pending",
+      rejected: "pending",
+      expired: "pending",
+      executed: "approved",
+    };
+    const requiredStatus = allowedFrom[input.status];
+    if (!requiredStatus) return null;
 
-    this.db
-      .prepare(
-        `UPDATE ai_action_approvals SET
-          status = ?,
-          resolved_at = ?,
-          resolved_by = ?,
-          result_json = ?
-        WHERE id = ?`,
-      )
-      .run(
-        input.status,
-        input.resolvedAt ?? nowIso(),
-        input.resolvedBy !== undefined ? input.resolvedBy : current.resolvedBy,
-        input.result !== undefined
-          ? input.result
-            ? JSON.stringify(input.result)
-            : null
-          : current.result
-            ? JSON.stringify(current.result)
-            : null,
-        id,
-      );
-    return this.getApprovalById(id);
+    return withTransaction(this.db, () => {
+      const current = this.getApprovalById(id);
+      if (!current || current.status !== requiredStatus) return null;
+
+      const updateResult = this.db
+        .prepare(
+          `UPDATE ai_action_approvals SET
+            status = ?,
+            resolved_at = ?,
+            resolved_by = ?,
+            result_json = ?
+          WHERE id = ? AND status = ?`,
+        )
+        .run(
+          input.status,
+          input.resolvedAt ?? nowIso(),
+          input.resolvedBy !== undefined ? input.resolvedBy : current.resolvedBy,
+          input.result !== undefined
+            ? input.result
+              ? JSON.stringify(input.result)
+              : null
+            : current.result
+              ? JSON.stringify(current.result)
+              : null,
+          id,
+          requiredStatus,
+        );
+      if (updateResult.changes === 0) return null;
+      return this.getApprovalById(id);
+    });
   }
 
   // ai_audit_logs is strictly append-only (no update or delete methods).
@@ -202,8 +215,8 @@ export class AuditRepository {
       params.push(filter.approvalId);
     }
     const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
-    const limitSql = filter?.limit ? "LIMIT ?" : "";
-    if (filter?.limit) params.push(filter.limit);
+    const limitSql = filter?.limit !== undefined ? "LIMIT ?" : "";
+    if (filter?.limit !== undefined) params.push(filter.limit);
     return asRows(
       this.db
         .prepare(`SELECT * FROM ai_audit_logs ${where} ORDER BY created_at DESC ${limitSql}`)

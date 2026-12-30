@@ -36,10 +36,14 @@ describe("openVenueDatabase, pragmas, migrations, and backup", () => {
       const journal = db.prepare("PRAGMA journal_mode").get() as { journal_mode: string };
       const fk = db.prepare("PRAGMA foreign_keys").get() as { foreign_keys: number };
       const busy = db.prepare("PRAGMA busy_timeout").get() as { timeout: number };
+      const recursive = db.prepare("PRAGMA recursive_triggers").get() as {
+        recursive_triggers: number;
+      };
 
       expect(journal.journal_mode.toLowerCase()).toBe("wal");
       expect(fk.foreign_keys).toBe(1);
       expect(busy.timeout).toBe(5000);
+      expect(recursive.recursive_triggers).toBe(1);
     } finally {
       db.close();
     }
@@ -173,11 +177,13 @@ describe("openVenueDatabase, pragmas, migrations, and backup", () => {
     }
   });
 
-  it("rejects empty or null-byte backup paths safely", () => {
+  it("rejects empty, null-byte, :memory:, and file: backup paths safely", () => {
     const db = openVenueDatabase(":memory:");
     try {
       expect(() => backupDatabase(db, "")).toThrow();
       expect(() => backupDatabase(db, "bad\0path.db")).toThrow();
+      expect(() => backupDatabase(db, ":memory:")).toThrow();
+      expect(() => backupDatabase(db, "file:backup.db")).toThrow();
     } finally {
       db.close();
     }
