@@ -551,4 +551,143 @@ describe("auth routes and guards", () => {
     });
     expect(expiredClaim.statusCode).toBe(410);
   });
+
+  it("allows rig tokens to bootstrap their own rig, policy, and presets while blocking cross-rig reads", async () => {
+    server = await createVenueServer({ dbPath: ":memory:" });
+    const setupRes = await server.app.inject({
+      method: "POST",
+      url: "/api/v1/auth/setup",
+      payload: { username: "admin", password: "StrongPassword123!" },
+    });
+    const adminCookie = extractSessionCookie(setupRes.headers["set-cookie"]);
+
+    const rig1Res = await server.app.inject({
+      method: "POST",
+      url: "/api/v1/rigs",
+      headers: { cookie: adminCookie },
+      payload: { id: "rig-1", name: "Rig 1", launcherPolicyOverride: "walkup_presets" },
+    });
+    expect(rig1Res.statusCode).toBe(201);
+    const rig1Token = (rig1Res.json() as { rigToken: string }).rigToken;
+
+    const rig2Res = await server.app.inject({
+      method: "POST",
+      url: "/api/v1/rigs",
+      headers: { cookie: adminCookie },
+      payload: { id: "rig-2", name: "Rig 2" },
+    });
+    expect(rig2Res.statusCode).toBe(201);
+
+    const presetRes = await server.app.inject({
+      method: "POST",
+      url: "/api/v1/presets",
+      headers: { cookie: adminCookie },
+      payload: {
+        name: "Monza GT3",
+        sim: "ac",
+        mode: "hotlap",
+        trackSlug: "monza",
+        carSlug: "ks_ferrari_488_gt3",
+        durationMinutes: 15,
+      },
+    });
+    expect(presetRes.statusCode).toBe(201);
+    const presetId = (presetRes.json() as { preset: { id: string } }).preset.id;
+
+    // Rig 1 token can read its own rig, policy, and presets
+    const ownRig = await server.app.inject({
+      method: "GET",
+      url: "/api/v1/rigs/rig-1",
+      headers: { authorization: `Bearer ${rig1Token}` },
+    });
+    expect(ownRig.statusCode).toBe(200);
+    expect(ownRig.json().rig.id).toBe("rig-1");
+    expect("activeDriverId" in (ownRig.json().rig as Record<string, unknown>)).toBe(false);
+
+    const ownPolicy = await server.app.inject({
+      method: "GET",
+      url: "/api/v1/rigs/rig-1/policy",
+      headers: { authorization: `Bearer ${rig1Token}` },
+    });
+    expect(ownPolicy.statusCode).toBe(200);
+    expect(ownPolicy.json().launcherPolicy).toBe("walkup_presets");
+
+    const presetsList = await server.app.inject({
+      method: "GET",
+      url: "/api/v1/presets",
+      headers: { authorization: `Bearer ${rig1Token}` },
+    });
+    expect(presetsList.statusCode).toBe(200);
+    expect(presetsList.json().presets).toHaveLength(1);
+
+    const singlePreset = await server.app.inject({
+      method: "GET",
+      url: `/api/v1/presets/${presetId}`,
+      headers: { authorization: `Bearer ${rig1Token}` },
+    });
+    expect(singlePreset.statusCode).toBe(200);
+
+    // Rig 1 token MUST get 403 on another rig's metadata, policy, or fleet list
+    expect(
+      (
+        await server.app.inject({
+          method: "GET",
+          url: "/api/v1/rigs/rig-2",
+          headers: { authorization: `Bearer ${rig1Token}` },
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await server.app.inject({
+          method: "GET",
+          url: "/api/v1/rigs/rig-2/policy",
+          headers: { authorization: `Bearer ${rig1Token}` },
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await server.app.inject({
+          method: "GET",
+          url: "/api/v1/rigs",
+          headers: { authorization: `Bearer ${rig1Token}` },
+        })
+      ).statusCode,
+    ).toBe(403);
+  });
+
+  it("rate limits POST /api/v1/auth/login per IP", async () => {
+    let nowMs = Date.parse("2026-12-30T14:00:00Z");
+    server = await createVenueServer({ dbPath: ":memory:", now: () => nowMs });
+    await server.app.inject({
+      method: "POST",
+      url: "/api/v1/auth/setup",
+      payload: { username: "admin", password: "StrongPassword123!" },
+    });
+
+    for (let i = 0; i < 15; i += 1) {
+      const res = await server.app.inject({
+        method: "POST",
+        url: "/api/v1/auth/login",
+        payload: { username: "admin", password: "wrong-password" },
+      });
+      expect(res.statusCode).toBe(401);
+    }
+
+    const blocked = await server.app.inject({
+      method: "POST",
+      url: "/api/v1/auth/login",
+      payload: { username: "admin", password: "StrongPassword123!" },
+    });
+    expect(blocked.statusCode).toBe(429);
+
+    nowMs += 61_000;
+    const recovered = await server.app.inject({
+      method: "POST",
+      url: "/api/v1/auth/login",
+      payload: { username: "admin", password: "StrongPassword123!" },
+    });
+    expect(recovered.statusCode).toBe(200);
+  });
 });

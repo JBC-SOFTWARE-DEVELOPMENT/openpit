@@ -218,12 +218,13 @@ export class FfmpegRecapQueueStub implements RecapRenderer {
       throw new Error(`Invalid recap job transition: ${job.status} -> ${nextStatus}`);
     }
 
+    if (details.progressPct !== undefined && !Number.isFinite(details.progressPct)) {
+      throw new RangeError("progressPct must be finite");
+    }
+
     job.status = nextStatus;
     job.updatedAtMs = this.now();
     if (details.progressPct !== undefined) {
-      if (!Number.isFinite(details.progressPct)) {
-        throw new RangeError("progressPct must be finite");
-      }
       job.progressPct = Math.min(100, Math.max(0, details.progressPct));
     }
     if (nextStatus === "completed") {

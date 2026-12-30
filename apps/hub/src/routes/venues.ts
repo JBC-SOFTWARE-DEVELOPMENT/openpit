@@ -128,6 +128,9 @@ function getVenueLapCounts(db: DatabaseSync): Map<string, number> {
   return map;
 }
 
+const HUB_LOGIN_WINDOW_MS = 60_000;
+const HUB_LOGIN_MAX_ATTEMPTS = 15;
+
 export function registerVenueRoutes(
   app: FastifyInstance,
   deps: {
@@ -138,6 +141,30 @@ export function registerVenueRoutes(
 ): void {
   const { db, secureCookies, now } = deps;
   const dummyHash = hashPassword("openpit-hub-dummy-constant-time");
+  const loginAttempts = new Map<string, number[]>();
+
+  function checkLoginRateLimit(ip: string): boolean {
+    const currentMs = now();
+    const cutoff = currentMs - HUB_LOGIN_WINDOW_MS;
+    if (loginAttempts.size > 128) {
+      for (const [key, timestamps] of loginAttempts) {
+        const alive = timestamps.filter((ts) => ts > cutoff);
+        if (alive.length === 0) {
+          loginAttempts.delete(key);
+        } else {
+          loginAttempts.set(key, alive);
+        }
+      }
+    }
+    const recent = (loginAttempts.get(ip) ?? []).filter((ts) => ts > cutoff);
+    if (recent.length >= HUB_LOGIN_MAX_ATTEMPTS) {
+      loginAttempts.set(ip, recent);
+      return false;
+    }
+    recent.push(currentMs);
+    loginAttempts.set(ip, recent);
+    return true;
+  }
 
   function createSession(adminId: string): string {
     const rawToken = generateToken(32);
@@ -252,6 +279,9 @@ export function registerVenueRoutes(
   });
 
   app.post("/api/v1/admin/login", async (request, reply) => {
+    if (!checkLoginRateLimit(request.ip)) {
+      throw new HubError("RATE_LIMITED", "Too many login attempts. Please wait a minute.", 429);
+    }
     const body = AdminLoginBodySchema.parse(request.body);
     const admin = db
       .prepare("SELECT * FROM hub_admins WHERE username = ?")

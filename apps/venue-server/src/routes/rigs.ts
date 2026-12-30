@@ -11,6 +11,7 @@ import {
   isStaffAuth,
   requireAdmin,
   requireRead,
+  requireReadOrRig,
   requireRigOrStaff,
   requireStaff,
 } from "../auth/plugin.js";
@@ -131,8 +132,11 @@ export function registerRigRoutes(
     return { rigs };
   });
 
-  app.get("/api/v1/rigs/:id", { preHandler: requireRead }, async (request, reply) => {
+  app.get("/api/v1/rigs/:id", { preHandler: requireReadOrRig }, async (request, reply) => {
     const { id } = request.params as { id: string };
+    if (request.auth.kind === "rig" && request.auth.rigId !== id) {
+      return reply.code(403).send({ error: "Rig token may only read its own rig" });
+    }
     const rig = serializeRig(id, isStaffAuth(request.auth));
     if (!rig) return reply.code(404).send({ error: "Rig not found" });
     return { rig };
@@ -284,8 +288,11 @@ export function registerRigRoutes(
     return { rigs: updated.map((r) => serializeRig(r.id, staffView)) };
   });
 
-  app.get("/api/v1/rigs/:id/policy", { preHandler: requireRead }, async (request, reply) => {
+  app.get("/api/v1/rigs/:id/policy", { preHandler: requireReadOrRig }, async (request, reply) => {
     const { id } = request.params as { id: string };
+    if (request.auth.kind === "rig" && request.auth.rigId !== id) {
+      return reply.code(403).send({ error: "Rig token may only read its own policy" });
+    }
     const rig = repos.rigs.getRigById(id);
     if (!rig) return reply.code(404).send({ error: "Rig not found" });
     const venueDefault = repos.venue.getSettings().rigLauncherPolicy;

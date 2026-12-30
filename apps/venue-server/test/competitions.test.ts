@@ -557,4 +557,79 @@ describe("LeagueService & routes", () => {
     expect(resDsq.standings[2]!.driverPublicId).toBe(d3.publicId);
     expect(resDsq.standings[2]!.points).toBe(0);
   });
+
+  it("rejects internal driverIds/driverId when rig tokens host or join groups", async () => {
+    server = await createVenueServer({ dbPath: ":memory:" });
+    const cookie = await setupAdmin(server);
+    server.repos.venue.updateSettings({ rigLauncherPolicy: "full_self_service" });
+
+    const rig1 = await server.app.inject({
+      method: "POST",
+      url: "/api/v1/rigs",
+      headers: { cookie },
+      payload: { id: "rig-1", name: "Rig 1", launcherPolicyOverride: "full_self_service" },
+    });
+    const rig1Token = (rig1.json() as { rigToken: string }).rigToken;
+
+    const rig2 = await server.app.inject({
+      method: "POST",
+      url: "/api/v1/rigs",
+      headers: { cookie },
+      payload: { id: "rig-2", name: "Rig 2", launcherPolicyOverride: "full_self_service" },
+    });
+    const rig2Token = (rig2.json() as { rigToken: string }).rigToken;
+
+    const driver = server.repos.drivers.createDriver({
+      displayName: "Private Driver",
+      handle: "priv_drv",
+    });
+
+    // Rig token attempting to assign driverIds on POST /api/v1/groups -> 403 POLICY_DENIED
+    const badHost = await server.app.inject({
+      method: "POST",
+      url: "/api/v1/groups",
+      headers: { authorization: `Bearer ${rig1Token}` },
+      payload: {
+        sim: "ac",
+        trackSlug: "monza",
+        carSlug: "ks_ferrari_488_gt3",
+        durationMinutes: 15,
+        rigIds: ["rig-1"],
+        driverIds: { "rig-1": driver.id },
+        serverMode: "external",
+      },
+    });
+    expect(badHost.statusCode).toBe(403);
+    expect(badHost.json().error).toMatch(/driverIds/i);
+
+    // Valid rig self-host without driverIds succeeds
+    const okHost = await server.app.inject({
+      method: "POST",
+      url: "/api/v1/groups",
+      headers: { authorization: `Bearer ${rig1Token}` },
+      payload: {
+        sim: "ac",
+        trackSlug: "monza",
+        carSlug: "ks_ferrari_488_gt3",
+        durationMinutes: 15,
+        rigIds: ["rig-1"],
+        serverMode: "external",
+      },
+    });
+    expect(okHost.statusCode).toBe(201);
+    const groupId = okHost.json().session.id as string;
+
+    // Rig 2 token attempting to assign driverId on POST /api/v1/groups/:id/join -> 403 POLICY_DENIED
+    const badJoin = await server.app.inject({
+      method: "POST",
+      url: `/api/v1/groups/${groupId}/join`,
+      headers: { authorization: `Bearer ${rig2Token}` },
+      payload: {
+        rigId: "rig-2",
+        driverId: driver.id,
+      },
+    });
+    expect(badJoin.statusCode).toBe(403);
+    expect(badJoin.json().error).toMatch(/driverId/i);
+  });
 });

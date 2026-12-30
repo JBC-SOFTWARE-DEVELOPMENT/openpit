@@ -18,6 +18,7 @@ export {
   requireAdmin,
   requireStaff,
   requireRead,
+  requireReadOrRig,
   requireRig,
   requireRigOrStaff,
   type AuthContext,
@@ -105,11 +106,11 @@ async function main(): Promise<void> {
     secureCookies: process.env.OPENPIT_SECURE_COOKIES === "true",
     trustProxy: process.env.OPENPIT_TRUST_PROXY === "true",
     corsOrigins,
-    staticDir: process.env.OPENPIT_STATIC_DIR,
+    staticDir: process.env.OPENPIT_STATIC_DIR?.trim() || undefined,
     autoStartTickIntervalMs: 1000,
     supervisorOptions: {
       externalHost: process.env.OPENPIT_PUBLIC_HOST ?? "127.0.0.1",
-      acServerBinaryPath: process.env.OPENPIT_AC_SERVER_BIN,
+      acServerBinaryPath: process.env.OPENPIT_AC_SERVER_BIN?.trim() || undefined,
     },
   });
 

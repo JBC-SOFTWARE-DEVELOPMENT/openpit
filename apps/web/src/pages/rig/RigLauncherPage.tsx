@@ -101,7 +101,7 @@ export function RigLauncherPage() {
   const prevStatusRef = useRef<AdminRig["status"] | null>(null);
   const activeSessionIdRef = useRef<string | null>(null);
   const scoreCardLockedForSessionRef = useRef<string | null>(null);
-  const trafficByRigRef = useRef<Record<string, TrafficScoreEvent>>({});
+  const lastTrafficRef = useRef<{ totalScore: number; peakCombo: number } | null>(null);
   const topSpeedRef = useRef(0);
   const lastFrameRef = useRef<{
     sim: SimId | null;
@@ -129,6 +129,7 @@ export function RigLauncherPage() {
       lapNumber: 0,
     };
     topSpeedRef.current = 0;
+    lastTrafficRef.current = null;
     scoreCardLockedForSessionRef.current = null;
     activeSessionIdRef.current = nextSessionId;
   }, []);
@@ -519,9 +520,12 @@ export function RigLauncherPage() {
 
   const handleTrafficEvent = useCallback(
     (ev: TrafficScoreEvent) => {
-      trafficByRigRef.current = { ...trafficByRigRef.current, [ev.rigId]: ev };
-      if (ev.rigId === rigId && ev.type === "lives_exhausted") {
-        showScoreCardFromSnapshot("Out of Lives", ev.totalScore, ev.combo, ev.sessionId);
+      if (ev.rigId !== rigId) return;
+      const prevPeak = lastTrafficRef.current?.peakCombo ?? 0;
+      const peakCombo = Math.max(prevPeak, ev.combo);
+      lastTrafficRef.current = { totalScore: ev.totalScore, peakCombo };
+      if (ev.type === "lives_exhausted") {
+        showScoreCardFromSnapshot("Out of Lives", ev.totalScore, peakCombo, ev.sessionId);
       }
     },
     [rigId, showScoreCardFromSnapshot],
@@ -533,8 +537,6 @@ export function RigLauncherPage() {
     onInputNav: handleWsInputNav,
     onTrafficEvent: handleTrafficEvent,
   });
-
-  trafficByRigRef.current = stream.trafficByRig;
 
   useGamepadNavigation({
     onAction: (action) => handleNavAction(action),
@@ -563,11 +565,11 @@ export function RigLauncherPage() {
       (!wasActive && prevStatus !== "waiting_start" && nowActive);
 
     if (wasActive && nowEnded) {
-      const traffic = trafficByRigRef.current[rigId];
+      const traffic = lastTrafficRef.current;
       showScoreCardFromSnapshot(
         "Session Complete",
         traffic ? traffic.totalScore : null,
-        traffic ? traffic.combo : null,
+        traffic ? traffic.peakCombo : null,
         prevSessionId,
       );
     } else if (isNewSession) {
@@ -598,11 +600,15 @@ export function RigLauncherPage() {
   }, [liveFrame]);
 
   useEffect(() => {
-    if (liveTraffic?.type === "lives_exhausted") {
+    if (!liveTraffic) return;
+    const prevPeak = lastTrafficRef.current?.peakCombo ?? 0;
+    const peakCombo = Math.max(prevPeak, liveTraffic.combo);
+    lastTrafficRef.current = { totalScore: liveTraffic.totalScore, peakCombo };
+    if (liveTraffic.type === "lives_exhausted") {
       showScoreCardFromSnapshot(
         "Out of Lives",
         liveTraffic.totalScore,
-        liveTraffic.combo,
+        peakCombo,
         liveTraffic.sessionId,
       );
     }

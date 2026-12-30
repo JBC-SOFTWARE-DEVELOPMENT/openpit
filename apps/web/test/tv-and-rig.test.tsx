@@ -1022,6 +1022,105 @@ describe("Task 10 review regressions", () => {
     window.history.replaceState({}, "", "/");
   });
 
+  it("preserves Final Traffic Score and Peak Combo when a traffic session ends normally via rig.updated idle", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/api/v1/public/venue")) {
+          return jsonResponse({ venue: { name: "Apex", slug: "apex" } });
+        }
+        if (url.endsWith("/api/v1/rigs/rig-8")) {
+          return jsonResponse({
+            rig: {
+              id: "rig-8",
+              name: "Bay 8",
+              zone: "main",
+              number: 8,
+              status: "running",
+              launcherPolicy: "full_self_service",
+              activeSim: "ac",
+              activeSessionId: "sess-traffic-norm",
+              enabled: true,
+              createdAt: "2026-12-30T10:00:00Z",
+              updatedAt: "2026-12-30T12:00:00Z",
+            },
+          });
+        }
+        if (url.endsWith("/api/v1/rigs/rig-8/policy")) {
+          return jsonResponse({ launcherPolicy: "full_self_service" });
+        }
+        if (url.endsWith("/api/v1/presets")) {
+          return jsonResponse({ presets: [] });
+        }
+        if (url.endsWith("/api/v1/public/groups")) {
+          return jsonResponse({ groups: [] });
+        }
+        return jsonResponse({}, 404);
+      }),
+    );
+
+    renderRoutes(<RigLauncherPage />, "/rig/:rigId", "/rig/rig-8");
+    expect(await screen.findByText(/Bay 8/i)).toBeInTheDocument();
+
+    const ws = mockSockets[0]!;
+    await act(async () => {
+      ws.emit({
+        type: "traffic.updated",
+        event: {
+          sessionId: "sess-traffic-norm",
+          rigId: "rig-8",
+          type: "near_miss",
+          pointsDelta: 5000,
+          totalScore: 18_500,
+          combo: 6,
+          livesRemaining: 2,
+          speedKmh: 265,
+          timestampMs: Date.now(),
+        },
+      });
+      // Later combo drops to 2, peak combo should remain 6
+      ws.emit({
+        type: "traffic.updated",
+        event: {
+          sessionId: "sess-traffic-norm",
+          rigId: "rig-8",
+          type: "collision",
+          pointsDelta: 0,
+          totalScore: 18_500,
+          combo: 2,
+          livesRemaining: 1,
+          speedKmh: 180,
+          timestampMs: Date.now(),
+        },
+      });
+    });
+
+    // Session ends normally (timer expired / staff stop -> rig.updated idle)
+    await act(async () => {
+      ws.emit({
+        type: "rig.updated",
+        rig: {
+          id: "rig-8",
+          name: "Bay 8",
+          zone: "main",
+          number: 8,
+          status: "idle",
+          launcherPolicy: "full_self_service",
+          activeSim: null,
+          activeSessionId: null,
+          enabled: true,
+          createdAt: "2026-12-30T10:00:00Z",
+          updatedAt: "2026-12-30T12:15:00Z",
+        },
+      });
+    });
+
+    expect(await screen.findByText(/Session Complete/i)).toBeInTheDocument();
+    expect(screen.getByText("18,500")).toBeInTheDocument();
+    expect(screen.getByText(/6x/)).toBeInTheDocument();
+  });
+
   it("clears stale telemetry and traffic in LiveTrackTvPage on rig idle and computes bestLapGap across all rows", async () => {
     window.history.replaceState({}, "", "/tv/live?token=tv-secret&zone=main");
     vi.stubGlobal(

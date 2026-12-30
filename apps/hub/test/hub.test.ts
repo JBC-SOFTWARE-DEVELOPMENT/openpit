@@ -1215,4 +1215,38 @@ describe("OpenLaps Hub (@openpit/hub)", () => {
     expect(res.body).not.toMatch(/\.innerHTML\s*=/);
     expect(res.body).toContain("textContent");
   });
+
+  it("rate limits POST /api/v1/admin/login per IP", async () => {
+    let nowMs = Date.parse("2026-12-30T14:00:00Z");
+    hub = await createHubServer({ dbPath: ":memory:", now: () => nowMs });
+    await hub.app.inject({
+      method: "POST",
+      url: "/api/v1/admin/setup",
+      payload: { username: "hubadmin", password: "HubStrongPassword1!" },
+    });
+
+    for (let i = 0; i < 15; i += 1) {
+      const res = await hub.app.inject({
+        method: "POST",
+        url: "/api/v1/admin/login",
+        payload: { username: "hubadmin", password: "wrong-password" },
+      });
+      expect(res.statusCode).toBe(401);
+    }
+
+    const blocked = await hub.app.inject({
+      method: "POST",
+      url: "/api/v1/admin/login",
+      payload: { username: "hubadmin", password: "HubStrongPassword1!" },
+    });
+    expect(blocked.statusCode).toBe(429);
+
+    nowMs += 61_000;
+    const recovered = await hub.app.inject({
+      method: "POST",
+      url: "/api/v1/admin/login",
+      payload: { username: "hubadmin", password: "HubStrongPassword1!" },
+    });
+    expect(recovered.statusCode).toBe(200);
+  });
 });

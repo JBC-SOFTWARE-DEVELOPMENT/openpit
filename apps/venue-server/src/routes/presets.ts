@@ -6,7 +6,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { RigRepository } from "@openpit/database";
 import { SessionMode, SimId, TrafficConfigSchema } from "@openpit/protocol";
-import { requireAdmin, requireRead } from "../auth/plugin.js";
+import { requireAdmin, requireReadOrRig } from "../auth/plugin.js";
 
 const CreatePresetBodySchema = z.object({
   name: z.string().trim().min(1).max(120),
@@ -33,14 +33,14 @@ export function registerPresetRoutes(
 ): void {
   const { rigs, now } = deps;
 
-  app.get("/api/v1/presets", { preHandler: requireRead }, async (request) => {
+  app.get("/api/v1/presets", { preHandler: requireReadOrRig }, async (request) => {
     const query = request.query as Record<string, unknown> | undefined;
     const parsedSim = typeof query?.sim === "string" ? SimId.safeParse(query.sim) : null;
     const sim = parsedSim?.success ? parsedSim.data : undefined;
     return { presets: rigs.listLaunchPresets(sim) };
   });
 
-  app.get("/api/v1/presets/:id", { preHandler: requireRead }, async (request, reply) => {
+  app.get("/api/v1/presets/:id", { preHandler: requireReadOrRig }, async (request, reply) => {
     const { id } = request.params as { id: string };
     const preset = rigs.getLaunchPresetById(id);
     if (!preset) return reply.code(404).send({ error: "Preset not found" });

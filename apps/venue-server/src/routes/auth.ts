@@ -55,6 +55,8 @@ const CreateApiKeyBodySchema = z.object({
 
 const CLAIM_WINDOW_MS = 60_000;
 const CLAIM_MAX_ATTEMPTS = 10;
+const LOGIN_WINDOW_MS = 60_000;
+const LOGIN_MAX_ATTEMPTS = 15;
 
 export function registerAuthRoutes(
   app: FastifyInstance,
@@ -68,28 +70,42 @@ export function registerAuthRoutes(
   const { db, venue, secureCookies, now } = deps;
   const dummyHash = hashPassword("openpit-dummy-constant-time-password");
   const claimAttempts = new Map<string, number[]>();
+  const loginAttempts = new Map<string, number[]>();
 
-  function checkClaimRateLimit(ip: string): boolean {
+  function checkSlidingRateLimit(
+    buckets: Map<string, number[]>,
+    ip: string,
+    windowMs: number,
+    maxAttempts: number,
+  ): boolean {
     const currentMs = now();
-    const cutoff = currentMs - CLAIM_WINDOW_MS;
-    if (claimAttempts.size > 128) {
-      for (const [key, timestamps] of claimAttempts) {
+    const cutoff = currentMs - windowMs;
+    if (buckets.size > 128) {
+      for (const [key, timestamps] of buckets) {
         const alive = timestamps.filter((ts) => ts > cutoff);
         if (alive.length === 0) {
-          claimAttempts.delete(key);
+          buckets.delete(key);
         } else {
-          claimAttempts.set(key, alive);
+          buckets.set(key, alive);
         }
       }
     }
-    const recent = (claimAttempts.get(ip) ?? []).filter((ts) => ts > cutoff);
-    if (recent.length >= CLAIM_MAX_ATTEMPTS) {
-      claimAttempts.set(ip, recent);
+    const recent = (buckets.get(ip) ?? []).filter((ts) => ts > cutoff);
+    if (recent.length >= maxAttempts) {
+      buckets.set(ip, recent);
       return false;
     }
     recent.push(currentMs);
-    claimAttempts.set(ip, recent);
+    buckets.set(ip, recent);
     return true;
+  }
+
+  function checkClaimRateLimit(ip: string): boolean {
+    return checkSlidingRateLimit(claimAttempts, ip, CLAIM_WINDOW_MS, CLAIM_MAX_ATTEMPTS);
+  }
+
+  function checkLoginRateLimit(ip: string): boolean {
+    return checkSlidingRateLimit(loginAttempts, ip, LOGIN_WINDOW_MS, LOGIN_MAX_ATTEMPTS);
   }
 
   function createSessionForUser(userId: string): string {
@@ -145,6 +161,12 @@ export function registerAuthRoutes(
   });
 
   app.post("/api/v1/auth/login", async (request, reply) => {
+    if (!checkLoginRateLimit(request.ip)) {
+      return reply.code(429).send({
+        error: "Too many login attempts, please wait a minute",
+        code: "RATE_LIMITED",
+      });
+    }
     const body = LoginBodySchema.parse(request.body);
     const user = venue.getAdminUserByUsername(body.username);
     const passwordOk = verifyPassword(body.password, user ? user.passwordHash : dummyHash);

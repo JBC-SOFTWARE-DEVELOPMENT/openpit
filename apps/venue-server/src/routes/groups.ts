@@ -103,6 +103,16 @@ export function registerGroupRoutes(
       if (body.serverMode === "local") {
         throw new AppError("POLICY_DENIED", "Rig tokens cannot start local servers", 403);
       }
+      if (
+        body.driverIds &&
+        Object.values(body.driverIds).some((v) => v !== undefined && v !== null && v !== "")
+      ) {
+        throw new AppError(
+          "POLICY_DENIED",
+          "Rig tokens may not assign internal driverIds",
+          403,
+        );
+      }
     }
 
     const staffView = isStaffAuth(request.auth);
@@ -125,6 +135,13 @@ export function registerGroupRoutes(
     const isRig = request.auth.kind === "rig";
     if (isRig && body.rigId !== request.auth.rigId) {
       throw new AppError("POLICY_DENIED", "Rig token may only join its own rig", 403);
+    }
+    if (isRig && body.driverId !== undefined && body.driverId !== null) {
+      throw new AppError(
+        "POLICY_DENIED",
+        "Rig tokens may not assign an internal driverId",
+        403,
+      );
     }
     const staffView = isStaffAuth(request.auth);
     const result = groups.joinGroup(id, body, isRig ? "walkup" : "staff");

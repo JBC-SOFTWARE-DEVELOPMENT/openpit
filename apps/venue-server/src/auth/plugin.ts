@@ -261,6 +261,25 @@ export async function requireRead(request: FastifyRequest, reply: FastifyReply):
   }
 }
 
+export async function requireReadOrRig(
+  request: FastifyRequest,
+  reply: FastifyReply,
+): Promise<void> {
+  if (request.auth.kind === "anonymous") {
+    reply.code(401).send({ error: "Authentication required" });
+    return;
+  }
+  const ok =
+    request.auth.kind === "rig" ||
+    request.auth.kind === "admin" ||
+    request.auth.kind === "kiosk" ||
+    (request.auth.kind === "api_key" &&
+      (request.auth.scope === "read" || request.auth.scope === "write"));
+  if (!ok) {
+    reply.code(403).send({ error: "Read or rig access required" });
+  }
+}
+
 export async function requireRig(request: FastifyRequest, reply: FastifyReply): Promise<void> {
   if (request.auth.kind === "anonymous") {
     reply.code(401).send({ error: "Rig authentication required" });

@@ -130,9 +130,11 @@ export function LiveTrackTvPage() {
   }, []);
 
   useEffect(() => {
-    // Best-effort hydrate rig labels when TV runs on an authenticated session/token.
-    const headers: Record<string, string> = {};
-    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    // Hydrate rig labels when TV runs with an authenticated token (avoids 401 console noise on public TVs).
+    if (!authToken) return;
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${authToken}`,
+    };
     const qs = zone ? `?zone=${encodeURIComponent(zone)}` : "";
     void fetch(`/api/v1/rigs${qs}`, { credentials: "include", headers })
       .then(async (res) => {

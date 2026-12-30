@@ -88,7 +88,19 @@ describe("static SPA serving and fallback", () => {
     expect(postRes.statusCode).toBe(404);
     expect(postRes.headers["content-type"]).toContain("application/json");
 
-    const exactReserved = ["/api", "/ws", "/mcp", "/API/v1/x", "/%61pi/secret", "/assets/missing.%6as", "/..%2fpackage.json"];
+    const exactReserved = [
+      "/api",
+      "/ws",
+      "/mcp",
+      "/API/v1/x",
+      "/%61pi/secret",
+      "/assets/missing.%6as",
+      "/..%2fpackage.json",
+      "//api/v1/secret",
+      "/./api/v1/secret",
+      "//ws/live",
+      "/./mcp",
+    ];
     for (const url of exactReserved) {
       const res = await server.app.inject({ method: "GET", url });
       expect(res.statusCode, `GET ${url}`).toBe(404);
@@ -98,5 +110,19 @@ describe("static SPA serving and fallback", () => {
     const healthRes = await server.app.inject({ method: "GET", url: "/api/v1/health" });
     expect(healthRes.statusCode).toBe(200);
     expect(healthRes.headers["content-type"]).toContain("application/json");
+  });
+
+  it("treats blank staticDir as unset instead of breaking SPA fallback", async () => {
+    const blankServer = await createVenueServer({
+      dbPath: ":memory:",
+      staticDir: "   ",
+    });
+    try {
+      const res = await blankServer.app.inject({ method: "GET", url: "/tv/live" });
+      expect(res.statusCode).toBe(200);
+      expect(res.headers["content-type"]).toContain("text/html");
+    } finally {
+      await blankServer.close();
+    }
   });
 });

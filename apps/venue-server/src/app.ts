@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import Fastify, { type FastifyInstance } from "fastify";
@@ -185,7 +185,8 @@ export async function createVenueServer(
   });
   await app.register(websocket);
 
-  const candidateStaticRoot = options.webDistPath ?? options.staticDir;
+  const rawStaticRoot = options.webDistPath ?? options.staticDir;
+  const candidateStaticRoot = rawStaticRoot?.trim() || undefined;
   const staticRoot =
     candidateStaticRoot !== undefined
       ? candidateStaticRoot
@@ -216,15 +217,16 @@ export async function createVenueServer(
     }
     const lowerPath = decodedPath.replace(/\\/g, "/").toLowerCase();
     const hasTraversal = lowerPath.split("/").includes("..");
+    const normalizedPath = posix.normalize(lowerPath);
     const isReservedPrefix =
-      lowerPath === "/api" ||
-      lowerPath.startsWith("/api/") ||
-      lowerPath === "/ws" ||
-      lowerPath.startsWith("/ws/") ||
-      lowerPath === "/mcp" ||
-      lowerPath.startsWith("/mcp/");
+      normalizedPath === "/api" ||
+      normalizedPath.startsWith("/api/") ||
+      normalizedPath === "/ws" ||
+      normalizedPath.startsWith("/ws/") ||
+      normalizedPath === "/mcp" ||
+      normalizedPath.startsWith("/mcp/");
     const isStaticAssetRequest =
-      lowerPath.startsWith("/assets/") || STATIC_ASSET_EXT_RE.test(lowerPath);
+      normalizedPath.startsWith("/assets/") || STATIC_ASSET_EXT_RE.test(normalizedPath);
     const isBrowserNav = request.method === "GET" || request.method === "HEAD";
 
     if (
