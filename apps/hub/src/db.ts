@@ -46,6 +46,21 @@ export interface PassportRow {
   created_at: string;
 }
 
+export interface PassportVenueLinkRow {
+  passport_id: string;
+  venue_slug: string;
+  linked_at: string;
+}
+
+export interface GlobalLapTombstoneRow {
+  venue_slug: string;
+  lap_id: string;
+  version: number;
+  event_id: string;
+  reason: string;
+  retracted_at: string;
+}
+
 export interface GlobalLapRow {
   id: string;
   venue_slug: string;
@@ -202,6 +217,13 @@ export function openHubDatabase(dbPath: string, nowIso = new Date().toISOString(
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS passport_venue_links (
+      passport_id TEXT NOT NULL REFERENCES passports(id) ON DELETE CASCADE,
+      venue_slug TEXT NOT NULL,
+      linked_at TEXT NOT NULL,
+      PRIMARY KEY (passport_id, venue_slug)
+    );
+
     CREATE TABLE IF NOT EXISTS global_laps (
       id TEXT PRIMARY KEY,
       venue_slug TEXT NOT NULL REFERENCES venues(slug) ON DELETE CASCADE,
@@ -226,6 +248,16 @@ export function openHubDatabase(dbPath: string, nowIso = new Date().toISOString(
       recorded_at TEXT NOT NULL,
       received_at TEXT NOT NULL,
       UNIQUE (venue_slug, lap_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS global_lap_tombstones (
+      venue_slug TEXT NOT NULL REFERENCES venues(slug) ON DELETE CASCADE,
+      lap_id TEXT NOT NULL,
+      version INTEGER NOT NULL,
+      event_id TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      retracted_at TEXT NOT NULL,
+      PRIMARY KEY (venue_slug, lap_id)
     );
 
     CREATE INDEX IF NOT EXISTS idx_global_laps_combo

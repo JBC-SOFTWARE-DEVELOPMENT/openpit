@@ -109,7 +109,7 @@ describe("Cross-server Venue Server <-> OpenLaps Hub E2E", () => {
     const peerData = (await peerRes.json()) as { peer: { id: string } };
     const peerId = peerData.peer.id;
 
-    // 3. Create Driver Passport on Hub
+    // 3. Create & claim Driver Passport on Hub for miami-sim-gp
     const passRes = await fetch(`${hubUrl}/api/v1/passports`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -120,8 +120,22 @@ describe("Cross-server Venue Server <-> OpenLaps Hub E2E", () => {
       }),
     });
     expect(passRes.status).toBe(201);
-    const passData = (await passRes.json()) as { passport: { passportId: string } };
+    const passData = (await passRes.json()) as {
+      passport: { passportId: string };
+      claimCode: string;
+    };
     const passportId = passData.passport.passportId;
+
+    const claimRes = await fetch(`${hubUrl}/api/v1/passports/claim`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        handle: "e2e_racer",
+        claimCode: passData.claimCode,
+        venueSlug: "miami-sim-gp",
+      }),
+    });
+    expect(claimRes.status).toBe(200);
 
     // 4. Seed rig, session, and driver with SECRET PII + Passport ID on Venue Server
     const rig = venue.repos.rigs.createRig({ id: "rig-e2e-1", name: "Rig 1", zone: "main" });
@@ -203,9 +217,17 @@ describe("Cross-server Venue Server <-> OpenLaps Hub E2E", () => {
     expect(pullBody.fetched).toBe(1);
     expect(pullBody.cached).toBe(1);
 
-    // Also verify raw Hub SQLite DB contains zero PII strings
-    const dbDump = JSON.stringify(hub.db.prepare("SELECT * FROM global_laps").all());
-    assertNoPii(dbDump);
+    // Also verify raw Hub SQLite DB tables contain zero PII strings
+    for (const table of [
+      "global_laps",
+      "passports",
+      "passport_venue_links",
+      "venues",
+      "global_lap_tombstones",
+    ]) {
+      const dbDump = JSON.stringify(hub.db.prepare(`SELECT * FROM ${table}`).all());
+      assertNoPii(dbDump);
+    }
 
     // 7. Invalidate lap via Venue Server Lap Editor -> flush outbox -> verify retracted on Hub
     const patchRes = await fetch(`${venueUrl}/api/v1/laps/${lap.id}`, {

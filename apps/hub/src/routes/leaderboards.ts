@@ -5,6 +5,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { FastifyInstance } from "fastify";
 import { SimId } from "@openpit/protocol";
+import { HubError } from "../errors.js";
 import {
   buildDriverKey,
   clampLimit,
@@ -70,6 +71,40 @@ export interface GlobalLeaderboardEntry {
   recordedAt: string;
 }
 
+/**
+ * Exact strict wire contract accepted by venue-server's HubPullEntrySchema.strict().
+ */
+export interface HubPullEntryDto {
+  id: string;
+  lapId: string;
+  venueSlug: string;
+  venueName: string;
+  driverPublicId: string;
+  driverHandle: string;
+  passportId: string | null;
+  sim: SimId;
+  trackSlug: string;
+  carSlug: string;
+  carClass: string | null;
+  lapTimeMs: number;
+  sectorTimesMs: number[];
+  verifiedContent: boolean;
+  fixedSetup: boolean;
+  assistsUsed: string[];
+  recordedAt: string;
+}
+
+export function parseStrictSimParam(value: unknown): SimId | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  const parsed = SimId.safeParse(trimmed);
+  if (!parsed.success) {
+    throw new HubError("INVALID_SIM", `Unsupported sim identifier "${trimmed}"`, 400);
+  }
+  return parsed.data;
+}
+
 export function parseLeaderboardFilter(
   query: Record<string, unknown> | undefined,
 ): LeaderboardFilter {
@@ -79,10 +114,8 @@ export function parseLeaderboardFilter(
     offset: clampOffset(q.offset),
   };
 
-  if (typeof q.sim === "string" && q.sim.trim()) {
-    const parsedSim = SimId.safeParse(q.sim.trim());
-    if (parsedSim.success) filter.sim = parsedSim.data;
-  }
+  const sim = parseStrictSimParam(q.sim);
+  if (sim) filter.sim = sim;
   if (typeof q.trackSlug === "string" && q.trackSlug.trim()) {
     filter.trackSlug = q.trackSlug.trim();
   }
@@ -221,6 +254,28 @@ export function queryGlobalLeaderboard(
   return { entries, total: best.length };
 }
 
+function toPullEntry(entry: GlobalLeaderboardEntry): HubPullEntryDto {
+  return {
+    id: entry.id,
+    lapId: entry.lapId,
+    venueSlug: entry.venueSlug,
+    venueName: entry.venueName,
+    driverPublicId: entry.driverPublicId,
+    driverHandle: entry.driverHandle,
+    passportId: entry.passportId,
+    sim: entry.sim,
+    trackSlug: entry.trackSlug,
+    carSlug: entry.carSlug,
+    carClass: entry.carClass,
+    lapTimeMs: entry.lapTimeMs,
+    sectorTimesMs: entry.sectorTimesMs,
+    verifiedContent: entry.verifiedContent,
+    fixedSetup: entry.fixedSetup,
+    assistsUsed: entry.assistsUsed,
+    recordedAt: entry.recordedAt,
+  };
+}
+
 export function registerLeaderboardRoutes(
   app: FastifyInstance,
   deps: {
@@ -230,7 +285,7 @@ export function registerLeaderboardRoutes(
 ): void {
   const { db, now } = deps;
 
-  const handler = async (request: { query: unknown }) => {
+  app.get("/api/v1/leaderboards", async (request) => {
     const filter = parseLeaderboardFilter(request.query as Record<string, unknown> | undefined);
     const result = queryGlobalLeaderboard(db, filter);
     return {
@@ -240,21 +295,30 @@ export function registerLeaderboardRoutes(
       offset: filter.offset,
       generatedAt: new Date(now()).toISOString(),
     };
-  };
+  });
 
-  app.get("/api/v1/leaderboards", handler);
-  app.get("/api/v1/leaderboards/pull", handler);
+  // Strict DTO matching venue-server's HubPullEntrySchema.strict() (no UI metadata keys).
+  app.get("/api/v1/leaderboards/pull", async (request) => {
+    const filter = parseLeaderboardFilter(request.query as Record<string, unknown> | undefined);
+    const result = queryGlobalLeaderboard(db, filter);
+    return {
+      entries: result.entries.map(toPullEntry),
+      total: result.total,
+      limit: filter.limit,
+      offset: filter.offset,
+      generatedAt: new Date(now()).toISOString(),
+    };
+  });
 
   app.get("/api/v1/catalog", async (request) => {
     const query = (request.query ?? {}) as Record<string, unknown>;
-    const simRaw = typeof query.sim === "string" ? query.sim.trim() : "";
-    const parsedSim = simRaw ? SimId.safeParse(simRaw) : null;
-    const rows = parsedSim?.success
+    const sim = parseStrictSimParam(query.sim);
+    const rows = sim
       ? (db
           .prepare(
             "SELECT kind, sim, slug, display_name, official FROM canonical_content WHERE sim = ? ORDER BY kind, display_name",
           )
-          .all(parsedSim.data) as Array<{
+          .all(sim) as Array<{
           kind: "track" | "car";
           sim: string;
           slug: string;

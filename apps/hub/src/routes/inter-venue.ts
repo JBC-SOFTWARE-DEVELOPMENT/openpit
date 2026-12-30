@@ -4,12 +4,13 @@
  */
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { SimId } from "@openpit/protocol";
-import { generateInviteCode } from "../auth.js";
+import { generateInviteCode, readHeaderString, verifyHmacRequest } from "../auth.js";
 import {
   withTransaction,
+  type HubVenueRow,
   type InterVenueCompetitionRow,
   type InterVenueFrozenResultRow,
   type InterVenueParticipantRow,
@@ -78,6 +79,88 @@ const JoinCompetitionBodySchema = z
     venueColor: HexColorSchema.optional(),
   })
   .strict();
+
+type InterVenueActor = { kind: "admin" } | { kind: "venue"; venue: HubVenueRow };
+
+function requireAdminOrApprovedVenue(
+  request: FastifyRequest,
+  db: DatabaseSync,
+  nowMs: number,
+  expectedVenueSlug?: string,
+): InterVenueActor {
+  if (request.hubAdmin !== null) {
+    return { kind: "admin" };
+  }
+
+  const venueSlug = readHeaderString(request, "x-openpit-venue")?.toLowerCase() ?? null;
+  const tsHeader = readHeaderString(request, "x-openpit-timestamp");
+  const sigHeader = readHeaderString(request, "x-openpit-signature");
+  if (!venueSlug || !tsHeader || !sigHeader) {
+    throw new HubError(
+      "UNAUTHORIZED",
+      "Hub admin session or valid venue HMAC headers required",
+      401,
+    );
+  }
+
+  const venue = db
+    .prepare("SELECT * FROM venues WHERE slug = ?")
+    .get(venueSlug) as unknown as HubVenueRow | undefined;
+
+  if (!venue || !verifyHmacRequest(request, venue, nowMs)) {
+    throw new HubError("INVALID_SIGNATURE", "HMAC signature verification failed", 401);
+  }
+
+  if (venue.status !== "approved") {
+    throw new HubError(
+      "VENUE_NOT_APPROVED",
+      `Venue "${venueSlug}" is ${venue.status} and cannot manage inter-venue rooms`,
+      403,
+    );
+  }
+
+  if (expectedVenueSlug && venue.slug !== expectedVenueSlug.toLowerCase()) {
+    throw new HubError(
+      "FORBIDDEN",
+      `Authenticated venue "${venue.slug}" is not authorized to act for "${expectedVenueSlug}"`,
+      403,
+    );
+  }
+
+  return { kind: "venue", venue };
+}
+
+function canViewInviteCode(
+  request: FastifyRequest,
+  db: DatabaseSync,
+  nowMs: number,
+  hostVenueSlug: string,
+): boolean {
+  if (request.hubAdmin !== null) return true;
+  const venueSlug = readHeaderString(request, "x-openpit-venue")?.toLowerCase() ?? null;
+  if (!venueSlug || venueSlug !== hostVenueSlug.toLowerCase()) return false;
+  const venue = db
+    .prepare("SELECT * FROM venues WHERE slug = ?")
+    .get(venueSlug) as unknown as HubVenueRow | undefined;
+  if (!venue || venue.status !== "approved") return false;
+  return verifyHmacRequest(request, venue, nowMs);
+}
+
+function assertApprovedVenueExists(db: DatabaseSync, venueSlug: string): void {
+  const venue = db
+    .prepare("SELECT status FROM venues WHERE slug = ?")
+    .get(venueSlug.toLowerCase()) as { status: string } | undefined;
+  if (!venue) {
+    throw new HubError("VENUE_NOT_FOUND", `Venue "${venueSlug}" is not registered`, 404);
+  }
+  if (venue.status !== "approved") {
+    throw new HubError(
+      "VENUE_NOT_APPROVED",
+      `Venue "${venueSlug}" is ${venue.status} and cannot participate`,
+      403,
+    );
+  }
+}
 
 interface CompetitionRules {
   trackSlug?: string;
@@ -373,6 +456,9 @@ export function registerInterVenueRoutes(
 
   app.post("/api/v1/inter-venue", async (request, reply) => {
     const body = CreateCompetitionBodySchema.parse(request.body);
+    requireAdminOrApprovedVenue(request, db, now(), body.hostVenueSlug);
+    assertApprovedVenueExists(db, body.hostVenueSlug);
+
     const nowIso = new Date(now()).toISOString();
     const compId = randomUUID();
     const pointsTable = body.pointsTable ?? [...DEFAULT_POINTS_TABLE];
@@ -434,6 +520,9 @@ export function registerInterVenueRoutes(
 
   app.post("/api/v1/inter-venue/join", async (request, reply) => {
     const body = JoinCompetitionBodySchema.parse(request.body);
+    const actor = requireAdminOrApprovedVenue(request, db, now(), body.venueSlug);
+    assertApprovedVenueExists(db, body.venueSlug);
+
     const code = body.inviteCode.trim().toUpperCase();
     const comp = db
       .prepare("SELECT * FROM inter_venue_competitions WHERE UPPER(invite_code) = ?")
@@ -447,31 +536,36 @@ export function registerInterVenueRoutes(
     }
 
     const nowIso = new Date(now()).toISOString();
+    // ON CONFLICT DO NOTHING ensures another caller cannot overwrite/hijack an existing participant.
     db.prepare(
       `INSERT INTO inter_venue_participants (competition_id, venue_slug, venue_color, joined_at)
        VALUES (?, ?, ?, ?)
-       ON CONFLICT (competition_id, venue_slug) DO UPDATE SET
-         venue_color = COALESCE(excluded.venue_color, inter_venue_participants.venue_color)`,
+       ON CONFLICT (competition_id, venue_slug) DO NOTHING`,
     ).run(comp.id, body.venueSlug, body.venueColor ?? null, nowIso);
 
+    const includeInviteCode =
+      actor.kind === "admin" || actor.venue.slug === comp.host_venue_slug;
     return {
-      competition: hydrateCompetition(db, comp, true),
+      competition: hydrateCompetition(db, comp, includeInviteCode),
     };
   });
 
   app.post("/api/v1/inter-venue/:id/rounds", async (request, reply) => {
     const { id } = request.params as { id: string };
-    const body = RoundInputSchema.parse(request.body);
     const comp = db
       .prepare("SELECT * FROM inter_venue_competitions WHERE id = ?")
       .get(id) as unknown as InterVenueCompetitionRow | undefined;
     if (!comp) {
       return reply.code(404).send({ error: "Inter-venue competition not found" });
     }
+
+    requireAdminOrApprovedVenue(request, db, now(), comp.host_venue_slug);
+
     if (comp.status !== "open") {
       throw new HubError("COMPETITION_CLOSED", "Competition is closed", 409);
     }
 
+    const body = RoundInputSchema.parse(request.body);
     const roundId = randomUUID();
     const maxRow = db
       .prepare("SELECT COALESCE(MAX(round_number), 0) AS max_num FROM inter_venue_rounds WHERE competition_id = ?")
@@ -529,14 +623,24 @@ export function registerInterVenueRoutes(
     if (!comp) {
       return reply.code(404).send({ error: "Inter-venue competition not found" });
     }
+    const includeInviteCode = canViewInviteCode(request, db, now(), comp.host_venue_slug);
     return {
-      competition: hydrateCompetition(db, comp, true),
+      competition: hydrateCompetition(db, comp, includeInviteCode),
     };
   });
 
   app.post("/api/v1/inter-venue/:id/rounds/:roundId/finalize", async (request, reply) => {
     const { id, roundId } = request.params as { id: string; roundId: string };
-    const frozenAt = new Date(now()).toISOString();
+    const nowMs = now();
+    const frozenAt = new Date(nowMs).toISOString();
+
+    const compPreview = db
+      .prepare("SELECT * FROM inter_venue_competitions WHERE id = ?")
+      .get(id) as unknown as InterVenueCompetitionRow | undefined;
+    if (!compPreview) {
+      return reply.code(404).send({ error: "Competition or round not found" });
+    }
+    requireAdminOrApprovedVenue(request, db, nowMs, compPreview.host_venue_slug);
 
     const finalized = withTransaction(db, () => {
       const comp = db

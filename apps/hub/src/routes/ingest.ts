@@ -11,6 +11,7 @@ import {
   isOfficialCombo,
   withTransaction,
   type GlobalLapRow,
+  type GlobalLapTombstoneRow,
   type HubVenueRow,
 } from "../db.js";
 import { HubError } from "../errors.js";
@@ -43,6 +44,37 @@ function assertNoUnknownEnvelopeKeys(body: unknown): void {
   }
 }
 
+function assertPassportLinkedForVenue(
+  db: DatabaseSync,
+  passportId: string,
+  venueSlug: string,
+): void {
+  const passport = db
+    .prepare("SELECT id FROM passports WHERE id = ?")
+    .get(passportId) as { id: string } | undefined;
+  if (!passport) {
+    throw new HubError("UNKNOWN_PASSPORT", `Passport "${passportId}" does not exist`, 400);
+  }
+
+  const linkCountRow = db
+    .prepare("SELECT COUNT(*) AS count FROM passport_venue_links WHERE passport_id = ?")
+    .get(passportId) as { count: number };
+  if (Number(linkCountRow.count) > 0) {
+    const venueLink = db
+      .prepare(
+        "SELECT 1 FROM passport_venue_links WHERE passport_id = ? AND venue_slug = ?",
+      )
+      .get(passportId, venueSlug);
+    if (!venueLink) {
+      throw new HubError(
+        "PASSPORT_NOT_LINKED",
+        `Passport "${passportId}" has not been claimed for venue "${venueSlug}"`,
+        403,
+      );
+    }
+  }
+}
+
 export function registerIngestRoutes(
   app: FastifyInstance,
   deps: {
@@ -70,7 +102,12 @@ export function registerIngestRoutes(
       .get(venueSlug) as unknown as HubVenueRow | undefined;
 
     if (!venue) {
-      throw new HubError("UNKNOWN_VENUE", `Unknown venue "${venueSlug}"`, 401);
+      throw new HubError("INVALID_SIGNATURE", "HMAC signature verification failed", 401);
+    }
+
+    // Verify HMAC signature BEFORE checking approval status to avoid leaking venue status oracle.
+    if (!verifyHmacRequest(request, venue, now())) {
+      throw new HubError("INVALID_SIGNATURE", "HMAC signature verification failed", 401);
     }
 
     if (venue.status !== "approved") {
@@ -79,10 +116,6 @@ export function registerIngestRoutes(
         `Venue "${venueSlug}" is ${venue.status} and cannot submit laps`,
         403,
       );
-    }
-
-    if (!verifyHmacRequest(request, venue, now())) {
-      throw new HubError("INVALID_SIGNATURE", "HMAC signature verification failed", 401);
     }
 
     // Strict zero-PII enforcement: reject any unknown keys on both outer envelope and inner payload.
@@ -98,6 +131,14 @@ export function registerIngestRoutes(
     }
 
     const event = parsed.data;
+    if (event.eventId !== event.payload.eventId) {
+      throw new HubError(
+        "EVENT_ID_MISMATCH",
+        "Envelope eventId does not match payload eventId",
+        400,
+      );
+    }
+
     if (event.payload.venueSlug.toLowerCase() !== venue.slug) {
       throw new HubError(
         "VENUE_SLUG_MISMATCH",
@@ -110,6 +151,10 @@ export function registerIngestRoutes(
 
     if (event.eventType === "lap.upsert") {
       const payload = event.payload;
+      if (payload.passportId) {
+        assertPassportLinkedForVenue(db, payload.passportId, venue.slug);
+      }
+
       const result = withTransaction(db, () => {
         const existing = db
           .prepare("SELECT id, version FROM global_laps WHERE venue_slug = ? AND lap_id = ?")
@@ -123,6 +168,24 @@ export function registerIngestRoutes(
               action: "ignored_stale",
               lapId: payload.lapId,
               version: existing.version,
+            },
+          };
+        }
+
+        const tombstone = db
+          .prepare(
+            "SELECT version FROM global_lap_tombstones WHERE venue_slug = ? AND lap_id = ?",
+          )
+          .get(venue.slug, payload.lapId) as Pick<GlobalLapTombstoneRow, "version"> | undefined;
+
+        if (!existing && tombstone && payload.version <= tombstone.version) {
+          return {
+            statusCode: 200,
+            body: {
+              ok: true,
+              action: "ignored_stale",
+              lapId: payload.lapId,
+              version: tombstone.version,
             },
           };
         }
@@ -173,6 +236,11 @@ export function registerIngestRoutes(
             receivedAt,
             existing.id,
           );
+          if (tombstone) {
+            db.prepare(
+              "DELETE FROM global_lap_tombstones WHERE venue_slug = ? AND lap_id = ?",
+            ).run(venue.slug, payload.lapId);
+          }
           return {
             statusCode: 202,
             body: {
@@ -217,6 +285,11 @@ export function registerIngestRoutes(
           payload.recordedAt,
           receivedAt,
         );
+        if (tombstone) {
+          db.prepare(
+            "DELETE FROM global_lap_tombstones WHERE venue_slug = ? AND lap_id = ?",
+          ).run(venue.slug, payload.lapId);
+        }
         return {
           statusCode: 202,
           body: {
@@ -240,6 +313,41 @@ export function registerIngestRoutes(
         .get(venue.slug, payload.lapId) as Pick<GlobalLapRow, "id" | "version"> | undefined;
 
       if (!existing) {
+        const tombstone = db
+          .prepare(
+            "SELECT version FROM global_lap_tombstones WHERE venue_slug = ? AND lap_id = ?",
+          )
+          .get(venue.slug, payload.lapId) as Pick<GlobalLapTombstoneRow, "version"> | undefined;
+
+        if (tombstone && payload.version <= tombstone.version) {
+          return {
+            statusCode: 200,
+            body: {
+              ok: true,
+              action: "ignored_stale",
+              lapId: payload.lapId,
+              version: tombstone.version,
+            },
+          };
+        }
+
+        db.prepare(
+          `INSERT INTO global_lap_tombstones (venue_slug, lap_id, version, event_id, reason, retracted_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT (venue_slug, lap_id) DO UPDATE SET
+             version = excluded.version,
+             event_id = excluded.event_id,
+             reason = excluded.reason,
+             retracted_at = excluded.retracted_at`,
+        ).run(
+          venue.slug,
+          payload.lapId,
+          payload.version,
+          event.eventId,
+          payload.reason,
+          payload.retractedAt,
+        );
+
         return {
           statusCode: 202,
           body: {
@@ -273,6 +381,10 @@ export function registerIngestRoutes(
           received_at = ?
          WHERE id = ?`,
       ).run(payload.version, event.eventId, payload.reason, receivedAt, existing.id);
+
+      db.prepare(
+        "DELETE FROM global_lap_tombstones WHERE venue_slug = ? AND lap_id = ?",
+      ).run(venue.slug, payload.lapId);
 
       return {
         statusCode: 202,

@@ -23,11 +23,17 @@ const HandleSchema = z
   .toLowerCase()
   .regex(/^[a-z0-9][a-z0-9_-]{1,39}$/, "Handle must be 2-40 alphanumeric, dash, or underscore characters");
 
+const SlugSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/);
+
 const CreatePassportBodySchema = z
   .object({
     handle: HandleSchema,
     displayName: z.string().trim().min(1).max(80),
-    homeVenueSlug: z.string().trim().toLowerCase().min(1).max(80).nullable().optional(),
+    homeVenueSlug: SlugSchema.nullable().optional(),
   })
   .strict();
 
@@ -35,6 +41,7 @@ const ClaimPassportBodySchema = z
   .object({
     handle: HandleSchema,
     claimCode: z.string().trim().min(4).max(64),
+    venueSlug: SlugSchema.optional(),
   })
   .strict();
 
@@ -47,6 +54,24 @@ function toSafePassport(row: PassportRow, claimed: boolean) {
     claimed,
     createdAt: row.created_at,
   };
+}
+
+function parseRulesOfficialOnly(raw: string): boolean {
+  try {
+    const parsed = JSON.parse(raw) as { officialOnly?: unknown };
+    return parsed?.officialOnly === true;
+  } catch {
+    return false;
+  }
+}
+
+function parseRulesFixedSetupOnly(raw: string): boolean {
+  try {
+    const parsed = JSON.parse(raw) as { fixedSetupOnly?: unknown };
+    return parsed?.fixedSetupOnly === true;
+  } catch {
+    return false;
+  }
 }
 
 const CLAIM_WINDOW_MS = 60_000;
@@ -135,9 +160,23 @@ export function registerPassportRoutes(
       throw new HubError("INVALID_CLAIM_CODE", "Invalid handle or claim code", 401);
     }
 
+    if (body.venueSlug) {
+      const venue = db
+        .prepare("SELECT slug FROM venues WHERE slug = ?")
+        .get(body.venueSlug) as { slug: string } | undefined;
+      if (!venue) {
+        throw new HubError("VENUE_NOT_FOUND", `Venue "${body.venueSlug}" is not registered`, 404);
+      }
+      db.prepare(
+        `INSERT OR IGNORE INTO passport_venue_links (passport_id, venue_slug, linked_at)
+         VALUES (?, ?, ?)`,
+      ).run(row.id, venue.slug, new Date(now()).toISOString());
+    }
+
     return {
       ok: true,
       passport: toSafePassport(row, true),
+      ...(body.venueSlug ? { linkedVenueSlug: body.venueSlug } : {}),
     };
   });
 
@@ -297,33 +336,71 @@ export function registerPassportRoutes(
       });
     }
 
-    // Include immutable inter-venue series points when unfiltered by a single track/car.
+    // Include immutable inter-venue series points when unfiltered by a single track/car/class,
+    // emitting rows even when a driver has zero active matching laps (e.g. post-finalization retraction).
     if (!filter.trackSlug && !filter.carSlug && !filter.carClass) {
-      const frozenSql = filter.sim
-        ? `SELECT f.driver_key, f.passport_id, f.driver_handle, f.venue_slug, f.best_lap_ms, f.points_awarded
+      const where: string[] = [];
+      const params: Array<string | number> = [];
+      if (filter.sim) {
+        where.push("c.sim = ?");
+        params.push(filter.sim);
+      }
+      if (filter.venueSlug) {
+        where.push("f.venue_slug = ?");
+        params.push(filter.venueSlug);
+      }
+      const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+      const frozenRows = db
+        .prepare(
+          `SELECT f.driver_key, f.passport_id, f.driver_handle, f.venue_slug,
+                  f.best_lap_ms, f.points_awarded, c.rules_json, r.fixed_setup_only
            FROM inter_venue_frozen_results f
            JOIN inter_venue_competitions c ON c.id = f.competition_id
-           WHERE c.sim = ?`
-        : `SELECT f.driver_key, f.passport_id, f.driver_handle, f.venue_slug, f.best_lap_ms, f.points_awarded
-           FROM inter_venue_frozen_results f`;
-      const frozenRows = (
-        filter.sim ? db.prepare(frozenSql).all(filter.sim) : db.prepare(frozenSql).all()
-      ) as Array<{
+           JOIN inter_venue_rounds r ON r.id = f.round_id
+           ${whereSql}`,
+        )
+        .all(...params) as Array<{
         driver_key: string;
         passport_id: string | null;
         driver_handle: string;
         venue_slug: string;
         best_lap_ms: number;
         points_awarded: number;
+        rules_json: string;
+        fixed_setup_only: number;
       }>;
 
       for (const fr of frozenRows) {
-        const key = fr.passport_id ? `passport:${fr.passport_id}` : fr.driver_key;
-        const acc = byDriver.get(key);
-        if (acc) {
-          acc.frozenSeriesPoints += Number(fr.points_awarded);
-          acc.venues.add(fr.venue_slug);
+        if (filter.officialOnly && !parseRulesOfficialOnly(fr.rules_json)) continue;
+        if (
+          filter.fixedSetupOnly &&
+          fr.fixed_setup_only !== 1 &&
+          !parseRulesFixedSetupOnly(fr.rules_json)
+        ) {
+          continue;
         }
+        const key = fr.passport_id ? `passport:${fr.passport_id}` : fr.driver_key;
+        let acc = byDriver.get(key);
+        if (!acc) {
+          const meta = fr.passport_id ? passportMeta.get(fr.passport_id) : undefined;
+          acc = {
+            driverKey: key,
+            passportId: fr.passport_id,
+            driverHandle: meta?.handle ?? fr.driver_handle,
+            displayName: meta?.display_name ?? fr.driver_handle,
+            venues: new Set<string>(),
+            combosRaced: 0,
+            wins: 0,
+            podiums: 0,
+            comboPoints: 0,
+            frozenSeriesPoints: 0,
+            bestLapMs: fr.best_lap_ms,
+          };
+          byDriver.set(key, acc);
+        }
+        acc.frozenSeriesPoints += Number(fr.points_awarded);
+        acc.venues.add(fr.venue_slug);
+        if (fr.best_lap_ms < acc.bestLapMs) acc.bestLapMs = fr.best_lap_ms;
       }
     }
 
