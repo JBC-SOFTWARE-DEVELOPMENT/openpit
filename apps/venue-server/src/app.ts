@@ -24,17 +24,23 @@ import {
   SessionRepository,
   TrafficRepository,
   VenueRepository,
+  type LapRecord,
 } from "@openpit/database";
+import { toPublicDriver, type TrafficScoreEvent } from "@openpit/protocol";
 import { registerAuthPlugin } from "./auth/plugin.js";
 import { AppError } from "./errors.js";
+import { VenueMcpServer } from "./mcp/server.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { registerChallengeRoutes } from "./routes/challenges.js";
 import { registerDriverRoutes } from "./routes/drivers.js";
+import { registerFederationRoutes } from "./routes/federation.js";
 import { registerGroupRoutes } from "./routes/groups.js";
 import { registerHealthRoutes } from "./routes/health.js";
+import { registerIntegrationRoutes } from "./routes/integrations.js";
 import { registerLapRoutes } from "./routes/laps.js";
 import { registerLeaderboardRoutes } from "./routes/leaderboards.js";
 import { registerLeagueRoutes } from "./routes/leagues.js";
+import { registerMcpRoutes } from "./routes/mcp.js";
 import { registerOpenTrackRoutes } from "./routes/open-track.js";
 import { registerPresetRoutes } from "./routes/presets.js";
 import { registerRigRoutes } from "./routes/rigs.js";
@@ -46,6 +52,7 @@ import {
   GroupSessionService,
   LeagueService,
 } from "./services/competitions.js";
+import { FederationClient } from "./services/federation-client.js";
 import { broadcastLeaderboardInvalidation } from "./services/leaderboard-events.js";
 import { OpenTrackService } from "./services/open-track.js";
 import { RigCoordinator } from "./services/rig-coordinator.js";
@@ -54,6 +61,7 @@ import {
   type ServerSupervisorOptions,
 } from "./services/server-supervisor.js";
 import { SimulatorManager } from "./services/simulator-manager.js";
+import { DiscordNotifier, WebhookDispatcher } from "./services/webhooks.js";
 import type { VenueServerHooks, VenueServerRepos } from "./types.js";
 import { WsHub } from "./ws/hub.js";
 
@@ -69,6 +77,7 @@ export interface CreateVenueServerOptions {
   telemetryFlushMs?: number;
   supervisorOptions?: ServerSupervisorOptions;
   now?: () => number;
+  fetchFn?: typeof fetch;
   hooks?: VenueServerHooks;
 }
 
@@ -84,6 +93,10 @@ export interface VenueServerInstance {
   groups: GroupSessionService;
   challenges: ChallengeService;
   leagues: LeagueService;
+  webhooks: WebhookDispatcher;
+  discord: DiscordNotifier;
+  federation: FederationClient;
+  mcp: VenueMcpServer;
   hooks: VenueServerHooks;
   close: () => Promise<void>;
 }
@@ -95,7 +108,6 @@ export async function createVenueServer(
   const startedAtMs = now();
   const dbPath = options.dbPath ?? process.env.OPENPIT_DB_PATH ?? "./data/openpit-venue.sqlite";
   const secureCookies = options.secureCookies ?? false;
-  const hooks: VenueServerHooks = { ...options.hooks };
 
   const db = openVenueDatabase(dbPath);
   const repos: VenueServerRepos = {
@@ -175,6 +187,170 @@ export async function createVenueServer(
 
   registerAuthPlugin(app, repos, now);
 
+  const userHooks: VenueServerHooks = { ...options.hooks };
+  const webhooks = new WebhookDispatcher({
+    repos: { integrations: repos.integrations },
+    fetchFn: options.fetchFn,
+    now,
+  });
+  const discord = new DiscordNotifier({
+    repos: { integrations: repos.integrations },
+    fetchFn: options.fetchFn,
+    now,
+  });
+  const federation = new FederationClient({
+    db,
+    repos: {
+      venue: repos.venue,
+      federation: repos.federation,
+      laps: repos.laps,
+      drivers: repos.drivers,
+    },
+    fetchFn: options.fetchFn,
+    now,
+  });
+  const notifiedTrafficRuns = new Set<string>();
+
+  const handleIntegratedLapCompleted = (lap: LapRecord): void => {
+    const driver = lap.driverId ? repos.drivers.getDriverById(lap.driverId) : null;
+    try {
+      federation.enqueueLapUpsert(lap, driver);
+    } catch {
+      // Keep lap ingestion resilient to federation outbox errors.
+    }
+
+    if (lap.isEventGuest || driver?.isEventGuest) {
+      return;
+    }
+
+    const publicDriver = driver ? toPublicDriver(driver) : null;
+    const basePayload: Record<string, unknown> = {
+      lapId: lap.id,
+      sessionId: lap.sessionId,
+      rigId: lap.rigId,
+      sim: lap.sim,
+      trackSlug: lap.trackSlug,
+      carSlug: lap.carSlug,
+      carClass: lap.carClass,
+      lapNumber: lap.lapNumber,
+      lapTimeMs: lap.lapTimeMs,
+      sectorTimesMs: lap.sectorTimesMs,
+      isValid: lap.isValid,
+      verifiedContent: lap.verifiedContent,
+      fixedSetup: lap.fixedSetup,
+      assistsUsed: lap.assistsUsed,
+      recordedAt: lap.recordedAt,
+      ...(publicDriver ? { driver: publicDriver } : {}),
+    };
+
+    void webhooks.dispatch("lap.completed", basePayload, { isEventGuest: false }).catch(() => {
+      // Keep ingestion resilient to outbound webhook failures.
+    });
+
+    if (lap.isValid) {
+      const priorComboLaps = repos.laps
+        .listLaps({
+          sim: lap.sim,
+          trackSlug: lap.trackSlug,
+          carSlug: lap.carSlug,
+          isValid: true,
+        })
+        .filter((other) => other.id !== lap.id && !other.isEventGuest);
+
+      const bestOverall = priorComboLaps.reduce<number>(
+        (min, other) => Math.min(min, other.lapTimeMs),
+        Number.POSITIVE_INFINITY,
+      );
+      const isRecord = lap.lapTimeMs < bestOverall;
+
+      let isPb = isRecord;
+      if (lap.driverId) {
+        const bestDriver = priorComboLaps
+          .filter((other) => other.driverId === lap.driverId)
+          .reduce<number>(
+            (min, other) => Math.min(min, other.lapTimeMs),
+            Number.POSITIVE_INFINITY,
+          );
+        isPb = lap.lapTimeMs < bestDriver;
+      }
+
+      if (isPb || isRecord) {
+        const pbPayload = { ...basePayload, isPb: true, isRecord };
+        void webhooks.dispatch("lap.pb", pbPayload, { isEventGuest: false }).catch(() => {
+          // Keep ingestion resilient to outbound webhook failures.
+        });
+        void discord.notify("lap.pb", pbPayload, { isEventGuest: false }).catch(() => {
+          // Keep ingestion resilient to outbound Discord failures.
+        });
+      }
+    }
+  };
+
+  const handleIntegratedLapUpdated = (lap: LapRecord): void => {
+    const driver = lap.driverId ? repos.drivers.getDriverById(lap.driverId) : null;
+    try {
+      federation.enqueueLapUpsert(lap, driver);
+    } catch {
+      // Keep Lap Editor resilient to federation outbox errors.
+    }
+  };
+
+  const handleIntegratedTrafficEvent = (event: TrafficScoreEvent): void => {
+    const run = repos.traffic.listRuns({ sessionId: event.sessionId, rigId: event.rigId })[0];
+    if (!run || run.isEventGuest || !run.isValid || event.totalScore <= 0) {
+      return;
+    }
+    if (notifiedTrafficRuns.has(run.id)) {
+      return;
+    }
+    const prevBest = repos.traffic
+      .listRuns({ sim: run.sim, trackSlug: run.trackSlug, carSlug: run.carSlug, isValid: true })
+      .filter((other) => other.id !== run.id && !other.isEventGuest)
+      .reduce<number>((max, other) => Math.max(max, other.score), 0);
+
+    if (event.totalScore <= prevBest) {
+      return;
+    }
+    notifiedTrafficRuns.add(run.id);
+
+    const driver = run.driverId ? repos.drivers.getDriverById(run.driverId) : null;
+    if (driver?.isEventGuest) return;
+    const publicDriver = driver ? toPublicDriver(driver) : null;
+    const payload: Record<string, unknown> = {
+      runId: run.id,
+      sessionId: run.sessionId,
+      rigId: run.rigId,
+      sim: run.sim,
+      trackSlug: run.trackSlug,
+      carSlug: run.carSlug,
+      score: event.totalScore,
+      maxCombo: Math.max(run.maxCombo, event.combo),
+      topSpeedKmh: Math.max(run.topSpeedKmh, event.speedKmh),
+      ...(publicDriver ? { driver: publicDriver } : {}),
+    };
+    void webhooks.dispatch("traffic.high_score", payload, { isEventGuest: false }).catch(() => {
+      // Keep simulation resilient to outbound webhook failures.
+    });
+    void discord.notify("traffic.high_score", payload, { isEventGuest: false }).catch(() => {
+      // Keep simulation resilient to outbound Discord failures.
+    });
+  };
+
+  const hooks: VenueServerHooks = {
+    onLapCompleted: (lap) => {
+      handleIntegratedLapCompleted(lap);
+      return userHooks.onLapCompleted?.(lap);
+    },
+    onLapUpdated: (lap) => {
+      handleIntegratedLapUpdated(lap);
+      return userHooks.onLapUpdated?.(lap);
+    },
+    onTrafficEvent: (event) => {
+      handleIntegratedTrafficEvent(event);
+      return userHooks.onTrafficEvent?.(event);
+    },
+  };
+
   const wsHub = new WsHub(repos, now);
   let openTrack!: OpenTrackService;
 
@@ -230,9 +406,59 @@ export async function createVenueServer(
     repos,
     coordinator,
     now,
+    onChallengeCompleted: (challenge) => {
+      const board = challenge.leaderboardSlug
+        ? repos.leaderboards.getBoardBySlug(challenge.leaderboardSlug)
+        : null;
+      const top = board ? repos.leaderboards.queryLeaderboard(board, { maxRows: 1 })[0] : undefined;
+      const payload: Record<string, unknown> = {
+        challengeId: challenge.id,
+        title: challenge.title,
+        sim: challenge.sim,
+        trackSlug: challenge.trackSlug,
+        carSlug: challenge.carSlug,
+        ...(top ? { winnerHandle: top.driverHandle } : {}),
+      };
+      void webhooks.dispatch("challenge.completed", payload, { isEventGuest: false }).catch(() => {});
+      void discord.notify("challenge.completed", payload, { isEventGuest: false }).catch(() => {});
+    },
   });
   const leagues = new LeagueService({
     repos,
+    now,
+    onRoundCompleted: (league, round, standings) => {
+      const payload: Record<string, unknown> = {
+        leagueId: league.id,
+        leagueName: league.name,
+        roundId: round.id,
+        roundNumber: round.roundNumber,
+        roundName: round.name,
+        sim: league.sim,
+        trackSlug: round.trackSlug,
+        carSlug: round.carSlug,
+        standings: standings.slice(0, 10),
+      };
+      void webhooks
+        .dispatch("league.round_complete", payload, { isEventGuest: false })
+        .catch(() => {});
+      void discord
+        .notify("league.round_complete", payload, { isEventGuest: false })
+        .catch(() => {});
+    },
+  });
+  const mcp = new VenueMcpServer({
+    repos: {
+      venue: repos.venue,
+      rigs: repos.rigs,
+      drivers: repos.drivers,
+      sessions: repos.sessions,
+      leaderboards: repos.leaderboards,
+      competitions: repos.competitions,
+      audit: repos.audit,
+    },
+    coordinator,
+    leagues,
+    wsHub,
     now,
   });
 
@@ -258,6 +484,9 @@ export async function createVenueServer(
   registerLapRoutes(app, { repos, openTrack, wsHub, hooks });
   registerLeaderboardRoutes(app, { repos, wsHub, now });
   registerDriverRoutes(app, { repos, now });
+  registerIntegrationRoutes(app, { repos, webhooks, discord, now });
+  registerFederationRoutes(app, { repos, federation, now });
+  registerMcpRoutes(app, { repos, mcp });
   registerVenueRoutes(app, { db, repos, coordinator, registeredRoutes });
 
   const autoStartIntervalMs = options.autoStartTickIntervalMs ?? 0;
@@ -302,6 +531,10 @@ export async function createVenueServer(
     groups,
     challenges,
     leagues,
+    webhooks,
+    discord,
+    federation,
+    mcp,
     hooks,
     close,
   };

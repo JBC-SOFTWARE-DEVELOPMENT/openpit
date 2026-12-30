@@ -63,6 +63,31 @@ export {
   clampPagination,
   slugify,
 } from "./services/leaderboard-events.js";
+export {
+  WebhookDispatcher,
+  DiscordNotifier,
+  formatDiscordEmbed,
+  formatLapTimeMs,
+  maskDiscordWebhookUrl,
+  type WebhookEventType,
+  type DeliveryResult,
+} from "./services/webhooks.js";
+export {
+  FederationClient,
+  computeBackoffSeconds,
+  type FederationClientDeps,
+  type FlushResult,
+  type PullGlobalTimesFilter,
+  type PullGlobalTimesResult,
+} from "./services/federation-client.js";
+export {
+  VenueMcpServer,
+  MCP_TOOL_DEFINITIONS,
+  MCP_PROTOCOL_VERSION,
+  APPROVAL_TTL_MS,
+  redactAuditArgs,
+  toSafeApprovalResponse,
+} from "./mcp/server.js";
 export type { VenueServerHooks, VenueServerRepos } from "./types.js";
 
 async function main(): Promise<void> {

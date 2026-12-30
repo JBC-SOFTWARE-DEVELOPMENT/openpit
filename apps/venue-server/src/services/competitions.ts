@@ -547,17 +547,20 @@ export interface ChallengeServiceDeps {
   };
   coordinator: RigCoordinator;
   now?: () => number;
+  onChallengeCompleted?: (challenge: ChallengeRecord) => void | Promise<void>;
 }
 
 export class ChallengeService {
   private readonly repos: ChallengeServiceDeps["repos"];
   private readonly coordinator: RigCoordinator;
   private readonly now: () => number;
+  private readonly onChallengeCompleted?: (challenge: ChallengeRecord) => void | Promise<void>;
 
   constructor(deps: ChallengeServiceDeps) {
     this.repos = deps.repos;
     this.coordinator = deps.coordinator;
     this.now = deps.now ?? Date.now;
+    this.onChallengeCompleted = deps.onChallengeCompleted;
   }
 
   private validateWindow(startsAt: string, endsAt: string): { startMs: number; endMs: number } {
@@ -671,6 +674,12 @@ export class ChallengeService {
       }
     }
 
+    if (current.status !== "closed" && updated.status === "closed" && this.onChallengeCompleted) {
+      void Promise.resolve(this.onChallengeCompleted(updated)).catch(() => {
+        // Keep challenge update resilient to hook errors.
+      });
+    }
+
     return updated;
   }
 
@@ -699,8 +708,13 @@ export class ChallengeService {
       const endMs = Date.parse(challenge.endsAt);
 
       if (challenge.status !== "closed" && nowMs >= endMs) {
-        this.repos.competitions.updateChallenge(challenge.id, { status: "closed" });
+        const closed = this.repos.competitions.updateChallenge(challenge.id, { status: "closed" });
         closedIds.push(challenge.id);
+        if (closed && this.onChallengeCompleted) {
+          void Promise.resolve(this.onChallengeCompleted(closed)).catch(() => {
+            // Keep scheduler resilient to hook errors.
+          });
+        }
       } else if (challenge.status === "draft" && nowMs >= startMs && nowMs < endMs) {
         this.repos.competitions.updateChallenge(challenge.id, { status: "active" });
         openedIds.push(challenge.id);
@@ -772,6 +786,11 @@ export interface LeagueServiceDeps {
     rigs: RigRepository;
   };
   now?: () => number;
+  onRoundCompleted?: (
+    league: LeagueRecord,
+    round: LeagueRoundRecord,
+    standings: PublicLeagueStandingRow[],
+  ) => void | Promise<void>;
 }
 
 export interface PublicLeagueStandingRow {
@@ -789,10 +808,12 @@ export interface PublicLeagueStandingRow {
 export class LeagueService {
   private readonly repos: LeagueServiceDeps["repos"];
   private readonly now: () => number;
+  private readonly onRoundCompleted?: LeagueServiceDeps["onRoundCompleted"];
 
   constructor(deps: LeagueServiceDeps) {
     this.repos = deps.repos;
     this.now = deps.now ?? Date.now;
+    this.onRoundCompleted = deps.onRoundCompleted;
   }
 
   private nowIso(): string {
@@ -977,11 +998,25 @@ export class LeagueService {
 
     const nextStage = LEAGUE_ROUND_STAGES[idx + 1]!;
     const nowIso = this.nowIso();
-    return this.repos.competitions.updateLeagueRound(round.id, {
+    const updated = this.repos.competitions.updateLeagueRound(round.id, {
       stage: nextStage,
       startedAt: round.startedAt ?? nowIso,
       completedAt: nextStage === "complete" ? nowIso : null,
     })!;
+
+    if (nextStage === "complete" && this.onRoundCompleted) {
+      const league = this.repos.competitions.getLeagueById(round.leagueId);
+      if (league) {
+        const publicStandings = this.repos.competitions
+          .computeStandings(league.id)
+          .map(({ driverId: _driverId, ...pub }) => pub);
+        void Promise.resolve(this.onRoundCompleted(league, updated, publicStandings)).catch(() => {
+          // Keep stage advancement resilient to hook errors.
+        });
+      }
+    }
+
+    return updated;
   }
 
   private recalculateRoundPoints(
