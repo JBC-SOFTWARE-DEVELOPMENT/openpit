@@ -69,6 +69,7 @@ export {
   formatDiscordEmbed,
   formatLapTimeMs,
   maskDiscordWebhookUrl,
+  redactPiiText,
   type WebhookEventType,
   type DeliveryResult,
 } from "./services/webhooks.js";

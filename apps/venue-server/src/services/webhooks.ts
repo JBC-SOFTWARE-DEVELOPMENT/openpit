@@ -70,6 +70,16 @@ function normalizeKey(key: string): string {
   return key.toLowerCase().replace(/[_-]/g, "");
 }
 
+const EMAIL_PATTERN = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
+const PHONE_PATTERN =
+  /(?<![A-Za-z0-9])(?:\+?1[-.\s]?)?(?:\(\d{3}\)\s*|\d{3}[-.\s])\d{3}[-.\s]\d{4}(?![A-Za-z0-9])/g;
+
+export function redactPiiText(value: string): string {
+  return value
+    .replace(EMAIL_PATTERN, "[REDACTED_EMAIL]")
+    .replace(PHONE_PATTERN, "[REDACTED_PHONE]");
+}
+
 export function isForbiddenPiiOrSecretKey(key: string): boolean {
   return FORBIDDEN_KEYS_NORMALIZED.has(normalizeKey(key));
 }
@@ -244,9 +254,15 @@ export class WebhookDispatcher {
       return [];
     }
 
+    const isRecord = payload.isRecord === true;
     const subscribers = this.repos.integrations
       .listWebhooks(true)
-      .filter((wh) => wh.events.includes(event) || wh.events.includes("*"));
+      .filter(
+        (wh) =>
+          wh.events.includes(event) ||
+          wh.events.includes("*") ||
+          (isRecord && wh.events.includes("lap.record")),
+      );
     if (subscribers.length === 0) return [];
 
     const safePayload = sanitizeEventPayload(payload);
@@ -513,6 +529,10 @@ export class DiscordNotifier {
 export function maskDiscordWebhookUrl(url: string): string {
   try {
     const parsed = new URL(url);
+    parsed.username = "";
+    parsed.password = "";
+    parsed.search = "";
+    parsed.hash = "";
     const parts = parsed.pathname.split("/").filter(Boolean);
     // Discord webhook format: /api/webhooks/{id}/{token}
     if (parts.length >= 4 && parts[parts.length - 3] === "webhooks") {

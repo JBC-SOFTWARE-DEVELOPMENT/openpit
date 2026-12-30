@@ -397,4 +397,46 @@ describe("WebhookDispatcher & DiscordNotifier", () => {
       assertNoPii(body);
     }
   });
+
+  it("delivers lap.record-subscribed webhooks when isRecord=true and strips userinfo/query/hash in Discord URL masking", async () => {
+    const fetchFn = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 })) as unknown as typeof fetch;
+    server = await createVenueServer({ dbPath: ":memory:", fetchFn });
+    const cookie = await setupAdmin(server);
+
+    server.repos.integrations.createWebhook({
+      label: "Record Hook",
+      url: "https://hooks.example.test/records",
+      secret: "whsec_rec",
+      events: ["lap.record"],
+      enabled: true,
+    });
+
+    const dispatcher = new WebhookDispatcher({
+      repos: { integrations: server.repos.integrations },
+      fetchFn,
+    });
+    const res = await dispatcher.dispatch("lap.pb", {
+      lapId: "lap-rec",
+      lapTimeMs: 105_000,
+      isRecord: true,
+    });
+    expect(res).toHaveLength(1);
+    expect(res[0]!.ok).toBe(true);
+
+    const discRes = await server.app.inject({
+      method: "POST",
+      url: "/api/v1/discord",
+      headers: { cookie },
+      payload: {
+        label: "Masked Discord",
+        webhookUrl: "https://user:pass@discord.com/api/webhooks/111222/secret-tok?thread_id=999#frag",
+        events: ["lap.pb"],
+      },
+    });
+    expect(discRes.statusCode).toBe(201);
+    const body = discRes.body;
+    for (const leaked of ["user", "pass", "secret-tok", "thread_id", "999", "frag"]) {
+      expect(body).not.toContain(leaked);
+    }
+  });
 });

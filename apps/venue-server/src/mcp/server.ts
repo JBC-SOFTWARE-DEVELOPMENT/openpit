@@ -18,21 +18,14 @@ import { generateToken, hashToken } from "../auth/crypto.js";
 import { AppError } from "../errors.js";
 import type { LeagueService } from "../services/competitions.js";
 import type { RigCoordinator } from "../services/rig-coordinator.js";
-import { isForbiddenPiiOrSecretKey } from "../services/webhooks.js";
+import { isForbiddenPiiOrSecretKey, redactPiiText } from "../services/webhooks.js";
 import { SERVER_VERSION, type VenueServerRepos } from "../types.js";
 import type { WsHub } from "../ws/hub.js";
 
 export const MCP_PROTOCOL_VERSION = "2024-11-05";
 export const APPROVAL_TTL_MS = 15 * 60 * 1000;
 
-const EMAIL_PATTERN = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
-const PHONE_PATTERN = /\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}\b/g;
-
-function redactString(value: string): string {
-  return value
-    .replace(EMAIL_PATTERN, "[REDACTED_EMAIL]")
-    .replace(PHONE_PATTERN, "[REDACTED_PHONE]");
-}
+const redactString = redactPiiText;
 
 export function redactAuditArgs(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -453,6 +446,65 @@ export class VenueMcpServer {
     };
   }
 
+  private assertDestructivePreconditions(
+    toolName: "end_session" | "stop_all_rigs",
+    args: Record<string, unknown>,
+  ): void {
+    if (toolName === "end_session") {
+      const parsed = EndSessionArgsSchema.parse(args);
+      const rig = this.repos.rigs.getRigById(parsed.rigId);
+      if (!rig) {
+        throw new AppError("RIG_NOT_FOUND", `Rig ${parsed.rigId} not found`, 404);
+      }
+      return;
+    }
+    StopAllRigsArgsSchema.parse(args);
+  }
+
+  private runApprovedDestructiveAction(
+    approvalId: string,
+    toolName: "end_session" | "stop_all_rigs",
+    storedArgs: Record<string, unknown>,
+    actor: string,
+    broadcastRequestedBy: string,
+  ):
+    | { ok: true; executed: AiActionApprovalRecord; result: Record<string, unknown> }
+    | { ok: false; executed: AiActionApprovalRecord; error: unknown; message: string; code: string } {
+    try {
+      const result = redactAuditArgs(this.executeDestructiveAction(toolName, storedArgs));
+      const executed = this.repos.audit.resolveApproval(approvalId, {
+        status: "executed",
+        resolvedBy: actor,
+        result,
+        resolvedAt: this.nowIso(),
+      })!;
+      this.writeAudit(actor, toolName, storedArgs, "executed", executed.id);
+      this.wsHub.broadcastLive({
+        type: "ai.approval_resolved",
+        approval: toMcpApprovalBroadcastDto(executed, broadcastRequestedBy),
+      });
+      return { ok: true, executed, result };
+    } catch (err) {
+      const message = redactString(err instanceof Error ? err.message : String(err));
+      const code = err instanceof AppError ? err.code : "TOOL_ERROR";
+      const failureResult = { ok: false, error: message, code };
+      // AuditRepository enforces approved -> executed only; record failure details and
+      // emit an immutable error audit entry rather than leaving the row stuck in approved.
+      const executed = this.repos.audit.resolveApproval(approvalId, {
+        status: "executed",
+        resolvedBy: actor,
+        result: failureResult,
+        resolvedAt: this.nowIso(),
+      })!;
+      this.writeAudit(actor, toolName, storedArgs, "error", executed.id);
+      this.wsHub.broadcastLive({
+        type: "ai.approval_resolved",
+        approval: toMcpApprovalBroadcastDto(executed, broadcastRequestedBy),
+      });
+      return { ok: false, executed, error: err, message, code };
+    }
+  }
+
   approveAction(
     approvalId: string,
     staffActor: string,
@@ -490,6 +542,14 @@ export class VenueMcpServer {
       throw new AppError("UNSUPPORTED_TOOL", `Unsupported approval tool ${existing.toolName}`, 400);
     }
 
+    // Validate preconditions (e.g. target rig exists) BEFORE transitioning to approved.
+    try {
+      this.assertDestructivePreconditions(existing.toolName, existing.args);
+    } catch (err) {
+      this.writeAudit(staffActor, existing.toolName, existing.args, "error", existing.id);
+      throw err;
+    }
+
     const approved = this.repos.audit.resolveApproval(approvalId, {
       status: "approved",
       resolvedBy: staffActor,
@@ -503,25 +563,20 @@ export class VenueMcpServer {
       );
     }
 
-    const actionResult = redactAuditArgs(
-      this.executeDestructiveAction(existing.toolName, existing.args),
+    const outcome = this.runApprovedDestructiveAction(
+      approvalId,
+      existing.toolName,
+      existing.args,
+      staffActor,
+      "mcp",
     );
-    const executed = this.repos.audit.resolveApproval(approvalId, {
-      status: "executed",
-      resolvedBy: staffActor,
-      result: actionResult,
-      resolvedAt: this.nowIso(),
-    })!;
-
-    this.writeAudit(staffActor, existing.toolName, existing.args, "executed", executed.id);
-    this.wsHub.broadcastLive({
-      type: "ai.approval_resolved",
-      approval: toMcpApprovalBroadcastDto(executed, "mcp"),
-    });
+    if (!outcome.ok) {
+      throw outcome.error;
+    }
 
     return {
-      approval: toSafeApprovalResponse(executed),
-      result: actionResult,
+      approval: toSafeApprovalResponse(outcome.executed),
+      result: outcome.result,
     };
   }
 
@@ -566,57 +621,38 @@ export class VenueMcpServer {
     return { approval: toSafeApprovalResponse(rejected) };
   }
 
+  private hasMismatchedConfirmationArgs(
+    toolName: "end_session" | "stop_all_rigs",
+    rawArgs: Record<string, unknown>,
+    pendingArgs: Record<string, unknown>,
+  ): boolean {
+    if (toolName === "end_session" && rawArgs.rigId !== undefined) {
+      if (typeof rawArgs.rigId !== "string" || rawArgs.rigId.trim() !== pendingArgs.rigId) {
+        return true;
+      }
+    }
+    if (rawArgs.reason !== undefined) {
+      if (typeof rawArgs.reason !== "string" || redactString(rawArgs.reason.trim()) !== pendingArgs.reason) {
+        return true;
+      }
+    }
+    if (rawArgs.showScoreCard !== undefined && rawArgs.showScoreCard !== pendingArgs.showScoreCard) {
+      return true;
+    }
+    return false;
+  }
+
   private handleDestructiveToolCall(
     id: string | number | null,
     actor: string,
     toolName: "end_session" | "stop_all_rigs",
     rawArgs: Record<string, unknown>,
   ): McpHttpResponse {
-    let cleanArgs: Record<string, unknown>;
-    let impactSummary: string;
-    let confirmationToken: string | undefined;
-
-    if (toolName === "end_session") {
-      const parsed = EndSessionArgsSchema.parse(rawArgs);
-      const rig = this.repos.rigs.getRigById(parsed.rigId);
-      if (!rig) {
-        this.writeAudit(actor, toolName, rawArgs, "error");
-        return toolErr(id, `Rig ${parsed.rigId} not found`, "RIG_NOT_FOUND");
-      }
-      confirmationToken = parsed.confirmationToken;
-      cleanArgs = {
-        rigId: parsed.rigId,
-        reason: redactString(parsed.reason),
-        showScoreCard: parsed.showScoreCard,
-      };
-      impactSummary = rig.activeSessionId
-        ? `End active session on rig ${rig.name} (${rig.id})`
-        : `End session on rig ${rig.name} (${rig.id}) (currently ${rig.status})`;
-    } else {
-      const parsed = StopAllRigsArgsSchema.parse(rawArgs);
-      confirmationToken = parsed.confirmationToken;
-      cleanArgs = {
-        reason: redactString(parsed.reason),
-        showScoreCard: parsed.showScoreCard,
-      };
-      const activeIds = this.repos.rigs
-        .listRigs()
-        .filter(
-          (r) =>
-            r.status === "waiting_start" ||
-            r.status === "running" ||
-            r.status === "paused" ||
-            r.status === "demo" ||
-            r.activeSessionId !== null,
-        )
-        .map((r) => r.id);
-      impactSummary =
-        activeIds.length > 0
-          ? `Stop all active rigs (${activeIds.length}: ${activeIds.join(", ")})`
-          : "Stop all active rigs (0 currently active)";
-    }
-
     const mode = this.repos.venue.getSettings().mcpApprovalMode;
+    const confirmationToken =
+      typeof rawArgs.confirmationToken === "string" && rawArgs.confirmationToken.length > 0
+        ? rawArgs.confirmationToken
+        : undefined;
 
     if (mode === "in_band" && confirmationToken) {
       const candidateHash = hashToken(confirmationToken);
@@ -641,34 +677,90 @@ export class VenueMcpServer {
         return toolErr(id, "Invalid or expired confirmation token", "INVALID_CONFIRMATION_TOKEN");
       }
 
+      if (this.hasMismatchedConfirmationArgs(toolName, rawArgs, pending.args)) {
+        this.writeAudit(actor, toolName, rawArgs, "denied", pending.id);
+        return toolErr(
+          id,
+          "Confirmation call arguments conflict with pending approval",
+          "CONFIRMATION_ARGS_MISMATCH",
+        );
+      }
+
+      try {
+        this.assertDestructivePreconditions(toolName, pending.args);
+      } catch (err) {
+        const message = redactString(err instanceof Error ? err.message : String(err));
+        const code = err instanceof AppError ? err.code : "TOOL_ERROR";
+        this.writeAudit(actor, toolName, pending.args, "error", pending.id);
+        return toolErr(id, message, code);
+      }
+
       const approved = this.repos.audit.resolveApproval(pending.id, {
         status: "approved",
         resolvedBy: actor,
         resolvedAt: this.nowIso(),
       });
       if (!approved) {
-        this.writeAudit(actor, toolName, rawArgs, "denied", pending.id);
+        this.writeAudit(actor, toolName, pending.args, "denied", pending.id);
         return toolErr(id, "Confirmation token already consumed", "CONFIRMATION_ALREADY_USED");
       }
 
-      const result = redactAuditArgs(this.executeDestructiveAction(toolName, pending.args));
-      const executed = this.repos.audit.resolveApproval(pending.id, {
-        status: "executed",
-        resolvedBy: actor,
-        result,
-        resolvedAt: this.nowIso(),
-      })!;
-
-      this.writeAudit(actor, toolName, rawArgs, "executed", executed.id);
-      this.wsHub.broadcastLive({
-        type: "ai.approval_resolved",
-        approval: toMcpApprovalBroadcastDto(executed, actor),
-      });
+      const outcome = this.runApprovedDestructiveAction(
+        pending.id,
+        toolName,
+        pending.args,
+        actor,
+        actor,
+      );
+      if (!outcome.ok) {
+        return toolErr(id, outcome.message, outcome.code);
+      }
       return toolOk(id, {
         status: "executed",
-        approvalId: executed.id,
-        result,
+        approvalId: outcome.executed.id,
+        result: outcome.result,
       });
+    }
+
+    let cleanArgs: Record<string, unknown>;
+    let impactSummary: string;
+
+    if (toolName === "end_session") {
+      const parsed = EndSessionArgsSchema.parse(rawArgs);
+      const rig = this.repos.rigs.getRigById(parsed.rigId);
+      if (!rig) {
+        this.writeAudit(actor, toolName, rawArgs, "error");
+        return toolErr(id, `Rig ${parsed.rigId} not found`, "RIG_NOT_FOUND");
+      }
+      cleanArgs = {
+        rigId: parsed.rigId,
+        reason: redactString(parsed.reason),
+        showScoreCard: parsed.showScoreCard,
+      };
+      impactSummary = rig.activeSessionId
+        ? `End active session on rig ${rig.name} (${rig.id})`
+        : `End session on rig ${rig.name} (${rig.id}) (currently ${rig.status})`;
+    } else {
+      const parsed = StopAllRigsArgsSchema.parse(rawArgs);
+      cleanArgs = {
+        reason: redactString(parsed.reason),
+        showScoreCard: parsed.showScoreCard,
+      };
+      const activeIds = this.repos.rigs
+        .listRigs()
+        .filter(
+          (r) =>
+            r.status === "waiting_start" ||
+            r.status === "running" ||
+            r.status === "paused" ||
+            r.status === "demo" ||
+            r.activeSessionId !== null,
+        )
+        .map((r) => r.id);
+      impactSummary =
+        activeIds.length > 0
+          ? `Stop all active rigs (${activeIds.length}: ${activeIds.join(", ")})`
+          : "Stop all active rigs (0 currently active)";
     }
 
     if (mode === "in_band") {
@@ -680,7 +772,7 @@ export class VenueMcpServer {
         confirmationTokenHash: hashToken(rawToken),
         requestedAt: this.nowIso(),
       });
-      this.writeAudit(actor, toolName, rawArgs, "confirmation_required", approval.id);
+      this.writeAudit(actor, toolName, cleanArgs, "pending_approval", approval.id);
       return toolOk(id, {
         status: "confirmation_required",
         approvalId: approval.id,
@@ -697,7 +789,7 @@ export class VenueMcpServer {
       confirmationTokenHash: null,
       requestedAt: this.nowIso(),
     });
-    this.writeAudit(actor, toolName, rawArgs, "pending_approval", approval.id);
+    this.writeAudit(actor, toolName, cleanArgs, "pending_approval", approval.id);
     this.wsHub.broadcastLive({
       type: "ai.approval_requested",
       approval: toMcpApprovalBroadcastDto(approval, actor),

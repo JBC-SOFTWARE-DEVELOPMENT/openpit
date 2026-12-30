@@ -472,4 +472,78 @@ describe("FederationClient outbox, HMAC signing, backoff, and global cache", () 
     expect(updated.attempts).toBe(10);
     expect(Date.parse(updated.nextRetryAt)).toBe(currentMs + 3_600_000);
   });
+
+  it("rejects unexpected extra fields on hub pull (strict schema) and redacts parenthesized phone numbers in lap.retract reason", async () => {
+    const fetchFn = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          entries: [
+            {
+              id: "hub-lap-extra",
+              venueSlug: "tokyo-sim",
+              venueName: "Tokyo Sim",
+              driverPublicId: "pub-1",
+              driverHandle: "kenji",
+              sim: "ac",
+              trackSlug: "monza",
+              carSlug: "gt3_ferrari",
+              lapTimeMs: 106_000,
+              recordedAt: "2026-12-30T01:00:00.000Z",
+              unexpectedField: "should_fail_strict",
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    ) as unknown as typeof fetch;
+
+    server = await createVenueServer({ dbPath: ":memory:", fetchFn });
+    const cookie = await setupAdmin(server);
+    const peer = server.repos.federation.createPeer({
+      hubName: "Strict Hub",
+      hubUrl: "https://hub.openlaps.test",
+      venueSlug: "miami-gp",
+      sharedSecret: "sec-strict",
+      enabled: true,
+      publishLaps: true,
+      pullGlobal: true,
+    });
+
+    const pullRes = await server.app.inject({
+      method: "POST",
+      url: "/api/v1/federation/pull",
+      headers: { cookie },
+      payload: { peerId: peer.id },
+    });
+    expect(pullRes.statusCode).toBe(502);
+
+    const rig = server.repos.rigs.createRig({ id: "rig-1", name: "Rig 1", zone: "main" });
+    const session = server.repos.sessions.createSession({
+      type: "solo",
+      mode: "hotlap",
+      status: "running",
+      sim: "ac",
+      trackSlug: "monza",
+      carSlug: "gt3_ferrari",
+      durationMinutes: 15,
+    });
+    const lap = server.repos.laps.createLap({
+      sessionId: session.id,
+      rigId: rig.id,
+      sim: "ac",
+      trackSlug: "monza",
+      carSlug: "gt3_ferrari",
+      lapNumber: 1,
+      lapTimeMs: 108_000,
+      isValid: false,
+    });
+    const retracted = server.federation.enqueueLapRetract(
+      lap,
+      "contact +1 (305) 555-0199 or (305) 555-0199",
+    );
+    expect(retracted).toHaveLength(1);
+    const reason = String(retracted[0]!.payload.reason);
+    expect(reason).not.toContain("(305) 555-0199");
+    expect(reason).toContain("[REDACTED_PHONE]");
+  });
 });

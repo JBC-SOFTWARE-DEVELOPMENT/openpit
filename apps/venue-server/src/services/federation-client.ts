@@ -21,7 +21,7 @@ import {
 import { signFederationPayload } from "@openpit/protocol/hmac";
 import { AppError } from "../errors.js";
 import type { VenueServerRepos } from "../types.js";
-import { findForbiddenPiiKey } from "./webhooks.js";
+import { findForbiddenPiiKey, redactPiiText } from "./webhooks.js";
 
 const DEFAULT_TIMEOUT_MS = 5_000;
 const DEFAULT_BATCH_LIMIT = 25;
@@ -35,25 +35,27 @@ export function computeBackoffSeconds(attempts: number): number {
   return Math.min(MAX_BACKOFF_SECONDS, 15 * 2 ** exp);
 }
 
-const HubPullEntrySchema = z.object({
-  id: z.string().min(1).optional(),
-  lapId: z.string().min(1).optional(),
-  venueSlug: z.string().min(1),
-  venueName: z.string().min(1).optional(),
-  driverPublicId: z.string().min(1),
-  driverHandle: z.string().min(1),
-  passportId: z.string().min(1).nullable().optional(),
-  sim: SimId,
-  trackSlug: z.string().min(1),
-  carSlug: z.string().min(1),
-  carClass: z.string().min(1).nullable().optional(),
-  lapTimeMs: z.number().int().positive(),
-  sectorTimesMs: z.array(z.number().int().positive()).default([]),
-  verifiedContent: z.boolean().default(false),
-  fixedSetup: z.boolean().default(false),
-  assistsUsed: z.array(z.string()).default([]),
-  recordedAt: z.string().min(1),
-});
+const HubPullEntrySchema = z
+  .object({
+    id: z.string().min(1).optional(),
+    lapId: z.string().min(1).optional(),
+    venueSlug: z.string().min(1),
+    venueName: z.string().min(1).optional(),
+    driverPublicId: z.string().min(1),
+    driverHandle: z.string().min(1),
+    passportId: z.string().min(1).nullable().optional(),
+    sim: SimId,
+    trackSlug: z.string().min(1),
+    carSlug: z.string().min(1),
+    carClass: z.string().min(1).nullable().optional(),
+    lapTimeMs: z.number().int().positive(),
+    sectorTimesMs: z.array(z.number().int().positive()).default([]),
+    verifiedContent: z.boolean().default(false),
+    fixedSetup: z.boolean().default(false),
+    assistsUsed: z.array(z.string()).default([]),
+    recordedAt: z.string().min(1),
+  })
+  .strict();
 
 export interface PullGlobalTimesFilter {
   sim?: SimId;
@@ -298,7 +300,7 @@ export class FederationClient {
   }
 
   enqueueLapRetract(lap: LapRecord, reason: string): FederationOutboxRecord[] {
-    const cleanReason = reason.trim() || "retracted";
+    const cleanReason = redactPiiText(reason.trim()) || "retracted";
     const eventId = `lap.retract:${lap.id}:v${lap.version}`;
     const retractedAt = this.nowIso();
     return this.enqueueEventForPeers("lap.retract", lap.id, eventId, (venueSlug) =>

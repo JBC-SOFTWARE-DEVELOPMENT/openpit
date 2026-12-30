@@ -26,6 +26,9 @@ function assertNoPii(serialized: string): void {
     "waiverConsentText",
     "waiverSignedAt",
     "waiverVersion",
+    '"email"',
+    '"phone"',
+    '"tags"',
   ]) {
     expect(serialized).not.toContain(needle);
   }
@@ -487,5 +490,241 @@ describe("Built-in MCP server, zero-PII enforcement, approvals, and immutable au
       }),
     );
     expect(replay.isError).toBe(true);
+  });
+
+  it("redacts parenthesized and +1 US phone numbers in MCP args, errors, approvals, and audit logs", async () => {
+    server = await createVenueServer({ dbPath: ":memory:" });
+    const cookie = await setupAdmin(server);
+    const mcpKey = await createApiKey(server, cookie, "mcp", "Phone Redact Agent");
+    const mcpHeaders = { authorization: `Bearer ${mcpKey}` };
+
+    server.repos.rigs.createRig({ id: "rig-1", name: "Rig 1", zone: "main", status: "idle" });
+
+    const phones = ["(305) 555-0199", "call (305) 555-0199", "+1 (305) 555-0199"];
+    for (const ph of phones) {
+      const drvRes = await mcpRpc(server, mcpHeaders, "tools/call", {
+        name: "start_session",
+        arguments: {
+          rigIds: ["rig-1"],
+          sim: "ac",
+          trackSlug: "monza",
+          carSlug: "ks_ferrari_488_gt3",
+          driverPublicId: ph,
+        },
+      });
+      expect(drvRes.body).not.toContain("305");
+      expect(drvRes.body).not.toContain("555-0199");
+      expect(drvRes.body).not.toContain("+1 (");
+
+      const endRes = await mcpRpc(server, mcpHeaders, "tools/call", {
+        name: "end_session",
+        arguments: { rigId: "rig-1", reason: ph },
+      });
+      expect(endRes.body).not.toContain("305");
+      expect(endRes.body).not.toContain("555-0199");
+      expect(endRes.body).not.toContain("+1 (");
+    }
+
+    const approvalsJson = JSON.stringify(server.repos.audit.listApprovals());
+    const logsJson = JSON.stringify(server.repos.audit.listLogs());
+    for (const bad of ["305", "555-0199", "+1 ("]) {
+      expect(approvalsJson).not.toContain(bad);
+      expect(logsJson).not.toContain(bad);
+    }
+    expect(server.repos.audit.listApprovals().every((a) => String(a.args.reason).endsWith("[REDACTED_PHONE]"))).toBe(true);
+    // Ensure ordinary IDs and timestamps are not mangled
+    const logs = server.repos.audit.listLogs();
+    expect(logs.some((l) => l.argsRedacted.rigId === "rig-1")).toBe(true);
+    expect(logs.every((l) => /^\d{4}-\d{2}-\d{2}T/.test(l.createdAt))).toBe(true);
+  });
+
+  it("rejects kiosk/tv/rig tokens on POST /mcp (401) and mcp key on approve endpoint (403)", async () => {
+    server = await createVenueServer({ dbPath: ":memory:" });
+    const cookie = await setupAdmin(server);
+    const mcpKey = await createApiKey(server, cookie, "mcp", "Agent Key");
+
+    // Paired kiosk token
+    const kioskPair = await server.app.inject({
+      method: "POST",
+      url: "/api/v1/pairings",
+      headers: { cookie },
+      payload: { kind: "kiosk", label: "Desk Kiosk" },
+    });
+    const kioskClaim = await server.app.inject({
+      method: "POST",
+      url: "/api/v1/pairings/claim",
+      payload: { code: kioskPair.json().pairingCode },
+    });
+    const kioskToken = kioskClaim.json().token as string;
+
+    // Paired tv token
+    const tvPair = await server.app.inject({
+      method: "POST",
+      url: "/api/v1/pairings",
+      headers: { cookie },
+      payload: { kind: "tv", label: "Wall TV" },
+    });
+    const tvClaim = await server.app.inject({
+      method: "POST",
+      url: "/api/v1/pairings/claim",
+      payload: { code: tvPair.json().pairingCode },
+    });
+    const tvToken = tvClaim.json().token as string;
+
+    // Rig token
+    const rigRes = await server.app.inject({
+      method: "POST",
+      url: "/api/v1/rigs",
+      headers: { cookie },
+      payload: { id: "rig-auth", name: "Rig Auth", zone: "main" },
+    });
+    const rigToken = rigRes.json().rigToken as string;
+
+    expect((await mcpRpc(server, { authorization: `Bearer ${kioskToken}` }, "tools/list")).statusCode).toBe(401);
+    expect((await mcpRpc(server, { authorization: `Bearer ${tvToken}` }, "tools/list")).statusCode).toBe(401);
+    expect((await mcpRpc(server, { "x-rig-token": rigToken }, "tools/list")).statusCode).toBe(401);
+
+    // MCP key cannot approve its own destructive action
+    const stopRes = parseToolResult(
+      await mcpRpc(server, { authorization: `Bearer ${mcpKey}` }, "tools/call", {
+        name: "stop_all_rigs",
+        arguments: { reason: "self_approve_attempt" },
+      }),
+    );
+    const approvalId = stopRes.data.approvalId as string;
+    const approveAttempt = await server.app.inject({
+      method: "POST",
+      url: `/api/v1/ai/approvals/${approvalId}/approve`,
+      headers: { authorization: `Bearer ${mcpKey}` },
+    });
+    expect(approveAttempt.statusCode).toBe(403);
+  });
+
+  it("handles in_band confirmation_required as pending_approval, rejects mismatched call #2 args, and audits pending.args", async () => {
+    server = await createVenueServer({ dbPath: ":memory:" });
+    const cookie = await setupAdmin(server);
+    const mcpKey = await createApiKey(server, cookie, "mcp", "InBand Mismatch Agent");
+    const mcpHeaders = { authorization: `Bearer ${mcpKey}` };
+
+    await server.app.inject({
+      method: "PATCH",
+      url: "/api/v1/venue/settings",
+      headers: { cookie },
+      payload: { mcpApprovalMode: "in_band" },
+    });
+
+    server.repos.rigs.createRig({ id: "rig-1", name: "Rig 1", zone: "main", status: "idle" });
+    server.repos.rigs.createRig({ id: "rig-2", name: "Rig 2", zone: "main", status: "idle" });
+    server.coordinator.launchSession({
+      mode: "hotlap",
+      sim: "ac",
+      trackSlug: "monza",
+      carSlug: "ks_ferrari_488_gt3",
+      durationMinutes: 15,
+      startClockWhenReady: false,
+      rigAssignments: [{ rigId: "rig-1" }, { rigId: "rig-2" }],
+    });
+
+    const first = parseToolResult(
+      await mcpRpc(server, mcpHeaders, "tools/call", {
+        name: "end_session",
+        arguments: { rigId: "rig-1", reason: "approved_target" },
+      }),
+    );
+    const approvalId = first.data.approvalId as string;
+    const confirmationToken = first.data.confirmationToken as string;
+
+    // Audit outcome for confirmation_required must be pending_approval (valid McpAuditLogSchema outcome)
+    const call1Log = server.repos.audit.listLogs({ approvalId })[0]!;
+    expect(call1Log.outcome).toBe("pending_approval");
+
+    // Call #2 with mismatched rigId must be rejected and leave both rigs running
+    const mismatch = parseToolResult(
+      await mcpRpc(server, mcpHeaders, "tools/call", {
+        name: "end_session",
+        arguments: { rigId: "rig-2", confirmationToken },
+      }),
+    );
+    expect(mismatch.isError).toBe(true);
+    expect(server.repos.rigs.getRigById("rig-1")!.status).toBe("running");
+    expect(server.repos.rigs.getRigById("rig-2")!.status).toBe("running");
+
+    // Call #2 with token only executes pending.args (rig-1) and audits pending.args
+    const ok = parseToolResult(
+      await mcpRpc(server, mcpHeaders, "tools/call", {
+        name: "end_session",
+        arguments: { confirmationToken },
+      }),
+    );
+    expect(ok.isError).toBe(false);
+    expect(ok.data.status).toBe("executed");
+    expect(server.repos.rigs.getRigById("rig-1")!.status).toBe("idle");
+    expect(server.repos.rigs.getRigById("rig-2")!.status).toBe("running");
+
+    const execLog = server.repos.audit
+      .listLogs({ approvalId })
+      .find((l) => l.outcome === "executed")!;
+    expect(execLog.argsRedacted.rigId).toBe("rig-1");
+    expect(execLog.argsRedacted.reason).toBe("approved_target");
+  });
+
+  it("does not leave an approval stuck in approved when destructive execution throws or rig is missing", async () => {
+    server = await createVenueServer({ dbPath: ":memory:" });
+    const cookie = await setupAdmin(server);
+    const mcpKey = await createApiKey(server, cookie, "mcp", "Throw Test Agent");
+    const mcpHeaders = { authorization: `Bearer ${mcpKey}` };
+
+    server.repos.rigs.createRig({ id: "rig-1", name: "Rig 1", zone: "main", status: "idle" });
+
+    // Precondition failure (rig deleted before staff approves) keeps approval cleanly pending
+    const req1 = parseToolResult(
+      await mcpRpc(server, mcpHeaders, "tools/call", {
+        name: "end_session",
+        arguments: { rigId: "rig-1", reason: "deleted_before_approve" },
+      }),
+    );
+    const approval1 = req1.data.approvalId as string;
+    server.repos.rigs.deleteRig("rig-1");
+
+    const missingApprove = await server.app.inject({
+      method: "POST",
+      url: `/api/v1/ai/approvals/${approval1}/approve`,
+      headers: { cookie },
+    });
+    expect(missingApprove.statusCode).toBe(404);
+    expect(server.repos.audit.getApprovalById(approval1)!.status).toBe("pending");
+
+    // Runtime throw inside coordinator.endSession logs error, saves redacted result, and does not stick in approved
+    server.repos.rigs.createRig({ id: "rig-2", name: "Rig 2", zone: "main", status: "idle" });
+    const req2 = parseToolResult(
+      await mcpRpc(server, mcpHeaders, "tools/call", {
+        name: "end_session",
+        arguments: { rigId: "rig-2", reason: "runtime_error" },
+      }),
+    );
+    const approval2 = req2.data.approvalId as string;
+
+    const origEnd = server.coordinator.endSession.bind(server.coordinator);
+    server.coordinator.endSession = () => {
+      throw new Error("boom (305) 555-0199");
+    };
+    try {
+      const throwApprove = await server.app.inject({
+        method: "POST",
+        url: `/api/v1/ai/approvals/${approval2}/approve`,
+        headers: { cookie },
+      });
+      expect(throwApprove.statusCode).toBe(500);
+    } finally {
+      server.coordinator.endSession = origEnd;
+    }
+
+    const afterThrow = server.repos.audit.getApprovalById(approval2)!;
+    expect(afterThrow.status).not.toBe("approved");
+    expect(afterThrow.result?.ok).toBe(false);
+    expect(String(afterThrow.result?.error)).not.toContain("(305) 555-0199");
+    expect(
+      server.repos.audit.listLogs({ approvalId: approval2 }).some((l) => l.outcome === "error"),
+    ).toBe(true);
   });
 });
