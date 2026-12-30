@@ -77,6 +77,18 @@ export function CompetitionsPage() {
   const [resPenalty, setResPenalty] = useState(0);
   const [resDq, setResDq] = useState(false);
 
+  const runAction = useCallback(
+    async (fn: () => Promise<unknown>, successMsg: string) => {
+      try {
+        await fn();
+        notify(successMsg, "success");
+      } catch (err) {
+        notify(err instanceof Error ? err.message : "Action failed", "error");
+      }
+    },
+    [notify],
+  );
+
   const loadAll = useCallback(async () => {
     try {
       setError(null);
@@ -90,30 +102,33 @@ export function CompetitionsPage() {
       setLeagues(lRes.leagues);
       setRigs(rRes.rigs);
       setDrivers(dRes.drivers);
-      if (sendRigIds.length === 0 && rRes.rigs.length > 0) {
-        setSendRigIds(rRes.rigs.map((r) => r.id));
+      if (rRes.rigs.length > 0) {
+        setSendRigIds((prev) => (prev.length > 0 ? prev : rRes.rigs.map((r) => r.id)));
       }
-      if (!selectedLeagueId && lRes.leagues.length > 0) {
-        setSelectedLeagueId(lRes.leagues[0]!.id);
+      if (lRes.leagues.length > 0) {
+        setSelectedLeagueId((prev) => prev ?? lRes.leagues[0]!.id);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load competitions");
     } finally {
       setLoading(false);
     }
-  }, [selectedLeagueId, sendRigIds.length]);
+  }, []);
 
-  const loadLeague = useCallback(async (id: string) => {
-    try {
-      const detail = await api.leagues.get(id);
-      setLeagueDetail(detail);
-      if (detail.rounds.length > 0 && !resRoundId) {
-        setResRoundId(detail.rounds[0]!.id);
+  const loadLeague = useCallback(
+    async (id: string) => {
+      try {
+        const detail = await api.leagues.get(id);
+        setLeagueDetail(detail);
+        setResRoundId((prev) =>
+          detail.rounds.some((r) => r.id === prev) ? prev : (detail.rounds[0]?.id ?? ""),
+        );
+      } catch (err) {
+        notify(err instanceof Error ? err.message : "Failed to load league details", "error");
       }
-    } catch (err) {
-      notify(err instanceof Error ? err.message : "Failed to load league details", "error");
-    }
-  }, [notify, resRoundId]);
+    },
+    [notify],
+  );
 
   useEffect(() => {
     void loadAll();
@@ -273,22 +288,24 @@ export function CompetitionsPage() {
                     <button
                       type="button"
                       disabled={rigs.length === 0}
-                      onClick={async () => {
-                        const target = sendRigIds.length > 0 ? sendRigIds : rigs.map((r) => r.id);
-                        await api.challenges.sendRigs(ch.id, target, 15);
-                        notify(`Sent ${target.length} rig(s) into "${ch.title}"`, "success");
-                      }}
+                      onClick={() =>
+                        void runAction(async () => {
+                          const target = sendRigIds.length > 0 ? sendRigIds : rigs.map((r) => r.id);
+                          await api.challenges.sendRigs(ch.id, target, 15);
+                        }, `Sent rigs into "${ch.title}"`)
+                      }
                       className="op-btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs uppercase tracking-wider"
                     >
                       <Rocket className="h-3.5 w-3.5" /> Send Rigs In
                     </button>
                     <button
                       type="button"
-                      onClick={async () => {
-                        await api.challenges.delete(ch.id);
-                        notify("Challenge deleted", "info");
-                        await loadAll();
-                      }}
+                      onClick={() =>
+                        void runAction(async () => {
+                          await api.challenges.delete(ch.id);
+                          await loadAll();
+                        }, "Challenge deleted")
+                      }
                       aria-label={`Delete ${ch.title}`}
                       className="op-btn-secondary rounded-lg p-1.5 text-red-400 hover:text-red-300"
                     >
@@ -353,11 +370,12 @@ export function CompetitionsPage() {
                 actions={
                   <button
                     type="button"
-                    onClick={async () => {
-                      await api.leagues.splitHeats(leagueDetail.league.id, Math.max(1, rigs.length));
-                      notify("Heats auto-split across rigs", "success");
-                      await loadLeague(leagueDetail.league.id);
-                    }}
+                    onClick={() =>
+                      void runAction(async () => {
+                        await api.leagues.splitHeats(leagueDetail.league.id, Math.max(1, rigs.length));
+                        await loadLeague(leagueDetail.league.id);
+                      }, "Heats auto-split across rigs")
+                    }
                     className="op-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs"
                   >
                     <Split className="h-3.5 w-3.5" /> Auto Heat Split
@@ -374,12 +392,16 @@ export function CompetitionsPage() {
                   <button
                     type="button"
                     disabled={!regDriverId}
-                    onClick={async () => {
-                      await api.leagues.addEntry(leagueDetail.league.id, { driverId: regDriverId, checkedIn: true });
-                      setRegDriverId("");
-                      notify("Driver registered", "success");
-                      await loadLeague(leagueDetail.league.id);
-                    }}
+                    onClick={() =>
+                      void runAction(async () => {
+                        await api.leagues.addEntry(leagueDetail.league.id, {
+                          driverId: regDriverId,
+                          checkedIn: true,
+                        });
+                        setRegDriverId("");
+                        await loadLeague(leagueDetail.league.id);
+                      }, "Driver registered")
+                    }
                     className="op-btn-primary shrink-0 rounded-lg px-3 text-xs uppercase"
                   >
                     Register
@@ -402,10 +424,14 @@ export function CompetitionsPage() {
                         </div>
                         <button
                           type="button"
-                          onClick={async () => {
-                            await api.leagues.updateEntry(leagueDetail.league.id, entry.id, { checkedIn: !entry.checkedIn });
-                            await loadLeague(leagueDetail.league.id);
-                          }}
+                          onClick={() =>
+                            void runAction(async () => {
+                              await api.leagues.updateEntry(leagueDetail.league.id, entry.id, {
+                                checkedIn: !entry.checkedIn,
+                              });
+                              await loadLeague(leagueDetail.league.id);
+                            }, entry.checkedIn ? "Check-in removed" : "Driver checked in")
+                          }
                           className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold ${
                             entry.checkedIn ? "bg-emerald-500/20 text-emerald-300" : "bg-[#1b212c] text-slate-400"
                           }`}
@@ -425,16 +451,17 @@ export function CompetitionsPage() {
                   <button
                     type="button"
                     disabled={!roundName.trim()}
-                    onClick={async () => {
-                      await api.leagues.createRound(leagueDetail.league.id, {
-                        roundNumber: leagueDetail.rounds.length + 1,
-                        name: roundName.trim(),
-                        trackSlug: roundTrack.trim() || "monza",
-                      });
-                      setRoundName("");
-                      notify("Round added", "success");
-                      await loadLeague(leagueDetail.league.id);
-                    }}
+                    onClick={() =>
+                      void runAction(async () => {
+                        await api.leagues.createRound(leagueDetail.league.id, {
+                          roundNumber: leagueDetail.rounds.length + 1,
+                          name: roundName.trim(),
+                          trackSlug: roundTrack.trim() || "monza",
+                        });
+                        setRoundName("");
+                        await loadLeague(leagueDetail.league.id);
+                      }, "Round added")
+                    }
                     className="op-btn-secondary rounded-lg px-3 text-xs uppercase"
                   >
                     Add Round
@@ -451,11 +478,12 @@ export function CompetitionsPage() {
                       <button
                         type="button"
                         disabled={r.stage === "complete"}
-                        onClick={async () => {
-                          await api.leagues.advanceRound(leagueDetail.league.id, r.id);
-                          notify(`Advanced ${r.name}`, "success");
-                          await loadLeague(leagueDetail.league.id);
-                        }}
+                        onClick={() =>
+                          void runAction(async () => {
+                            await api.leagues.advanceRound(leagueDetail.league.id, r.id);
+                            await loadLeague(leagueDetail.league.id);
+                          }, `Advanced ${r.name}`)
+                        }
                         className="op-btn-primary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs uppercase"
                       >
                         Next Stage <ChevronRight className="h-3.5 w-3.5" />

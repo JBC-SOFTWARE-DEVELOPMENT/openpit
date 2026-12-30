@@ -10,6 +10,7 @@ import { api } from "../../lib/api.js";
 import { useToast } from "../../lib/context.js";
 import { slugifyLabel } from "../../lib/format.js";
 import type { LeaderboardRecord } from "../../lib/types.js";
+import { isHexColor, safeAssetUrl } from "../../lib/validation.js";
 import { EmptyState, ErrorBanner, LoadingState, Panel, SimBadge } from "../../components/ui.js";
 
 export function LeaderboardsPage() {
@@ -20,6 +21,7 @@ export function LeaderboardsPage() {
 
   const [title, setTitle] = useState("");
   const [slug, setSlug] = useState("");
+  const [slugTouched, setSlugTouched] = useState(false);
   const [mode, setMode] = useState<"laps" | "traffic">("laps");
   const [orientation, setOrientation] = useState<LeaderboardOrientation>("landscape");
   const [sim, setSim] = useState<SimId | "">("");
@@ -29,6 +31,18 @@ export function LeaderboardsPage() {
   const [sponsorLogos, setSponsorLogos] = useState("");
   const [includeGlobalTimes, setIncludeGlobalTimes] = useState(false);
   const [maxRows, setMaxRows] = useState(15);
+
+  const runAction = useCallback(
+    async (fn: () => Promise<unknown>, successMsg: string) => {
+      try {
+        await fn();
+        notify(successMsg, "success");
+      } catch (err) {
+        notify(err instanceof Error ? err.message : "Action failed", "error");
+      }
+    },
+    [notify],
+  );
 
   const loadBoards = useCallback(async () => {
     try {
@@ -48,6 +62,24 @@ export function LeaderboardsPage() {
 
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
+    if (!isHexColor(primaryColor) || !isHexColor(accentColor)) {
+      notify("Theme colors must be valid hex values (e.g. #ff3b30).", "error");
+      return;
+    }
+    const rawLogos = sponsorLogos
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const validatedLogos: string[] = [];
+    for (const logo of rawLogos) {
+      const checked = safeAssetUrl(logo);
+      if (!checked) {
+        notify(`Invalid sponsor logo URL: ${logo}`, "error");
+        return;
+      }
+      validatedLogos.push(checked);
+    }
+
     try {
       const normalizedSlug = slugifyLabel(slug || title, "board");
       await api.leaderboards.create({
@@ -55,20 +87,18 @@ export function LeaderboardsPage() {
         title: title.trim(),
         mode,
         orientation,
-        theme: { primaryColor, accentColor },
+        theme: { primaryColor: primaryColor.trim(), accentColor: accentColor.trim() },
         filters: {
           ...(sim ? { sim } : {}),
           ...(trackSlug.trim() ? { trackSlug: trackSlug.trim() } : {}),
         },
         includeGlobalTimes,
         maxRows,
-        sponsorLogos: sponsorLogos
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean),
+        sponsorLogos: validatedLogos,
       });
       setTitle("");
       setSlug("");
+      setSlugTouched(false);
       setTrackSlug("");
       setSponsorLogos("");
       notify(`Created board /tv/board/${normalizedSlug}`, "success");
@@ -102,8 +132,9 @@ export function LeaderboardsPage() {
                 required
                 value={title}
                 onChange={(e) => {
-                  setTitle(e.target.value);
-                  if (!slug) setSlug(slugifyLabel(e.target.value, ""));
+                  const next = e.target.value;
+                  setTitle(next);
+                  if (!slugTouched) setSlug(slugifyLabel(next, ""));
                 }}
                 placeholder="GT3 Monza Fastest Laps"
                 className="op-input"
@@ -114,7 +145,10 @@ export function LeaderboardsPage() {
               <input
                 required
                 value={slug}
-                onChange={(e) => setSlug(e.target.value)}
+                onChange={(e) => {
+                  setSlugTouched(true);
+                  setSlug(e.target.value);
+                }}
                 placeholder="gt3-monza"
                 className="op-input font-mono-num"
               />
@@ -173,7 +207,7 @@ export function LeaderboardsPage() {
               <input
                 type="number"
                 min={1}
-                max={100}
+                max={200}
                 value={maxRows}
                 onChange={(e) => setMaxRows(Number(e.target.value))}
                 className="op-input w-20 font-mono-num"
@@ -210,18 +244,19 @@ export function LeaderboardsPage() {
                 </div>
                 <div className="flex items-center gap-2">
                   <Link
-                    to={`/tv/board/${board.slug}`}
+                    to={`/tv/board/${encodeURIComponent(board.slug)}`}
                     className="op-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs"
                   >
                     <ExternalLink className="h-3.5 w-3.5" /> Open TV
                   </Link>
                   <button
                     type="button"
-                    onClick={async () => {
-                      await api.leaderboards.delete(board.id);
-                      notify("Leaderboard deleted", "info");
-                      await loadBoards();
-                    }}
+                    onClick={() =>
+                      void runAction(async () => {
+                        await api.leaderboards.delete(board.id);
+                        await loadBoards();
+                      }, "Leaderboard deleted")
+                    }
                     aria-label={`Delete ${board.title}`}
                     className="op-btn-secondary rounded-lg p-1.5 text-red-400 hover:text-red-300"
                   >

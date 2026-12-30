@@ -24,6 +24,7 @@ import {
 import { api } from "../../lib/api.js";
 import { useVenue } from "../../lib/context.js";
 import type { SafeAdminUser } from "../../lib/types.js";
+import { safeAssetUrl } from "../../lib/validation.js";
 import { useVenueStream } from "../../lib/ws.js";
 
 const NAV_ITEMS = [
@@ -45,6 +46,7 @@ export function AdminLayout({
   onLogout: () => Promise<void>;
 }) {
   const { venue } = useVenue();
+  const safeLogoUrl = safeAssetUrl(venue.logoUrl);
   const stream = useVenueStream({ channel: "all" });
   const [pendingCount, setPendingCount] = useState(0);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -63,9 +65,9 @@ export function AdminLayout({
     return () => {
       active = false;
     };
-  }, [stream.latestApprovals]);
+  }, [stream.approvalRevision]);
 
-  const effectivePending = Math.max(pendingCount, stream.latestApprovals.length);
+  const effectivePending = pendingCount;
 
   return (
     <div className="flex min-h-screen bg-[#0a0c10] text-[#f3f5f8]">
@@ -85,8 +87,8 @@ export function AdminLayout({
       >
         <div className="flex h-16 items-center justify-between border-b border-[#273041] px-4">
           <div className="flex items-center gap-2.5 min-w-0">
-            {venue.logoUrl ? (
-              <img src={venue.logoUrl} alt={venue.name} className="h-8 w-8 rounded-md object-cover" />
+            {safeLogoUrl ? (
+              <img src={safeLogoUrl} alt={venue.name} className="h-8 w-8 rounded-md object-cover" />
             ) : (
               <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-[var(--op-primary)] text-white font-display font-bold text-lg">
                 OP

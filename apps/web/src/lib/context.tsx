@@ -6,6 +6,7 @@ import { createContext, useCallback, useContext, useEffect, useState, type React
 import { CheckCircle2, AlertTriangle, X } from "lucide-react";
 import { api } from "./api.js";
 import type { PublicVenueInfo } from "./types.js";
+import { isHexColor } from "./validation.js";
 
 const DEFAULT_VENUE: PublicVenueInfo = {
   name: "OpenPit Venue",
@@ -33,8 +34,12 @@ const VenueContext = createContext<VenueContextValue>({
 function applyVenueTheme(venue: PublicVenueInfo) {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
-  if (venue.primaryColor) root.style.setProperty("--op-primary", venue.primaryColor);
-  if (venue.accentColor) root.style.setProperty("--op-accent", venue.accentColor);
+  if (isHexColor(venue.primaryColor)) {
+    root.style.setProperty("--op-primary", venue.primaryColor.trim());
+  }
+  if (isHexColor(venue.accentColor)) {
+    root.style.setProperty("--op-accent", venue.accentColor.trim());
+  }
 }
 
 export function VenueProvider({ children }: { children: ReactNode }) {

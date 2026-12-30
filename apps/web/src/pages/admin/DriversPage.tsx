@@ -108,6 +108,18 @@ export function DriversPage() {
     }
   };
 
+  const runAction = useCallback(
+    async (fn: () => Promise<unknown>, successMsg?: string) => {
+      try {
+        await fn();
+        if (successMsg) notify(successMsg, "success");
+      } catch (err) {
+        notify(err instanceof Error ? err.message : "Action failed", "error");
+      }
+    },
+    [notify],
+  );
+
   if (loading) return <LoadingState label="Loading Driver CRM..." />;
 
   const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost:5173";
@@ -125,7 +137,7 @@ export function DriversPage() {
         </div>
         <button
           type="button"
-          onClick={() => void api.forms.exportSponsorsCsv()}
+          onClick={() => void runAction(() => api.forms.exportSponsorsCsv())}
           className="op-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs uppercase tracking-wider"
         >
           <Download className="h-3.5 w-3.5" /> Sponsor Opt-In CSV
@@ -186,11 +198,12 @@ export function DriversPage() {
                     <td className="py-2.5 text-right">
                       <button
                         type="button"
-                        onClick={async () => {
-                          await api.drivers.delete(d.id);
-                          notify("Driver deleted", "info");
-                          await loadAll();
-                        }}
+                        onClick={() =>
+                          void runAction(async () => {
+                            await api.drivers.delete(d.id);
+                            await loadAll();
+                          }, "Driver deleted")
+                        }
                         aria-label={`Delete ${d.displayName}`}
                         className="rounded p-1 text-slate-500 hover:text-red-400"
                       >
@@ -248,7 +261,8 @@ export function DriversPage() {
 
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {forms.map((form) => {
-            const url = `${origin}/register/${form.slug}`;
+            const encodedSlug = encodeURIComponent(form.slug);
+            const url = `${origin}/register/${encodedSlug}`;
             return (
               <div key={form.id} className="flex gap-4 rounded-xl border border-[#273041] bg-[#0e1218] p-4">
                 <div className="shrink-0">
@@ -262,7 +276,7 @@ export function DriversPage() {
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     <a
-                      href={`/register/${form.slug}`}
+                      href={`/register/${encodedSlug}`}
                       target="_blank"
                       rel="noreferrer"
                       className="op-btn-secondary inline-flex items-center gap-1 rounded px-2 py-1 text-[11px]"
@@ -271,7 +285,7 @@ export function DriversPage() {
                     </a>
                     <button
                       type="button"
-                      onClick={() => void api.forms.exportSponsorsCsv(form.id)}
+                      onClick={() => void runAction(() => api.forms.exportSponsorsCsv(form.id))}
                       className="op-btn-secondary inline-flex items-center gap-1 rounded px-2 py-1 text-[11px]"
                     >
                       <Download className="h-3 w-3" /> CSV

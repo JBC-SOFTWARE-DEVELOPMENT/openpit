@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  ApiError,
   clearKioskToken,
   createApiClient,
   getKioskToken,
@@ -38,7 +39,7 @@ import type {
   OpenTrackEvent,
   SessionRecord,
 } from "../../lib/types.js";
-import { useVenueStream } from "../../lib/ws.js";
+import { mergeRigUpdate, useVenueStream } from "../../lib/ws.js";
 import {
   EmptyState,
   ErrorBanner,
@@ -89,7 +90,19 @@ export function KioskPage() {
     setChecking(false);
   }, []);
 
-  // Verify stored token on mount
+  const runAction = useCallback(
+    async (fn: () => Promise<unknown>, successMsg?: string) => {
+      try {
+        await fn();
+        if (successMsg) notify(successMsg, "success");
+      } catch (err) {
+        notify(err instanceof Error ? err.message : "Action failed", "error");
+      }
+    },
+    [notify],
+  );
+
+  // Verify stored token on mount; keep token on transient network/5xx errors
   useEffect(() => {
     if (!token) {
       setChecking(false);
@@ -100,11 +113,16 @@ export function KioskPage() {
       try {
         const res = await client.auth.status();
         if (!active) return;
-        if (!res.authenticated) {
+        if (!res.authenticated || res.authKind !== "kiosk") {
           unpair();
         }
-      } catch {
-        if (active) unpair();
+      } catch (err) {
+        if (!active) return;
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          unpair();
+        } else {
+          notify("Unable to verify kiosk session — retrying in background.", "error");
+        }
       } finally {
         if (active) setChecking(false);
       }
@@ -113,7 +131,7 @@ export function KioskPage() {
     return () => {
       active = false;
     };
-  }, [client, token, unpair]);
+  }, [client, token, unpair, notify]);
 
   const loadConsoleData = useCallback(async () => {
     if (!token) return;
@@ -133,7 +151,6 @@ export function KioskPage() {
     } catch {
       // handled per-tab
     }
-    // Load secondary tabs quietly so minimal mocks/endpoints never block console render
     client.openTrack.list().then((r) => setOpenEvents(r.events)).catch(() => {});
     client.groups.list().then((r) => setGroups(r.groups)).catch(() => {});
     client.challenges.list().then((r) => setChallenges(r.challenges)).catch(() => {});
@@ -149,9 +166,25 @@ export function KioskPage() {
   useEffect(() => {
     if (Object.keys(stream.latestRigs).length === 0) return;
     setRigs((prev) =>
-      prev.map((rig) => (stream.latestRigs[rig.id] ? { ...rig, ...stream.latestRigs[rig.id] } : rig)),
+      prev.map((rig) =>
+        stream.latestRigs[rig.id] ? mergeRigUpdate(rig, stream.latestRigs[rig.id]!) : rig,
+      ),
     );
   }, [stream.latestRigs]);
+
+  useEffect(() => {
+    if (!token || stream.approvalRevision === 0) return;
+    let active = true;
+    void client.ai
+      .approvals("pending")
+      .then((res) => {
+        if (active) setApprovals(res.approvals);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [client, token, stream.approvalRevision]);
 
   const handlePair = async (e: FormEvent) => {
     e.preventDefault();
@@ -164,6 +197,10 @@ export function KioskPage() {
     setPairingBusy(true);
     try {
       const res = await client.pairings.claim(cleaned);
+      if (res.pairing.kind !== "kiosk") {
+        setPairError("This code is not a kiosk pairing code. Generate a kiosk code in Admin Settings.");
+        return;
+      }
       setKioskToken(res.token);
       setToken(res.token);
       setChecking(false);
@@ -327,11 +364,12 @@ export function KioskPage() {
                         </select>
                         <button
                           type="button"
-                          onClick={async () => {
-                            await client.rigs.walkupLaunch(rig.id, { presetId: chosenPreset });
-                            notify(`Launched on ${rig.name}`, "success");
-                            await loadConsoleData();
-                          }}
+                          onClick={() =>
+                            void runAction(async () => {
+                              await client.rigs.walkupLaunch(rig.id, { presetId: chosenPreset });
+                              await loadConsoleData();
+                            }, `Launched on ${rig.name}`)
+                          }
                           className="op-btn-primary inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-lg px-4 text-xs uppercase"
                         >
                           <Rocket className="h-4 w-4" /> Launch
@@ -342,21 +380,25 @@ export function KioskPage() {
                     <div className="grid grid-cols-3 gap-2">
                       <button
                         type="button"
-                        onClick={async () => {
-                          await client.rigs.startClock(rig.id);
-                          await loadConsoleData();
-                        }}
+                        onClick={() =>
+                          void runAction(async () => {
+                            await client.rigs.startClock(rig.id);
+                            await loadConsoleData();
+                          }, `Started ${rig.name}`)
+                        }
                         className="op-btn-secondary inline-flex min-h-[48px] items-center justify-center gap-1 rounded-lg text-xs font-semibold"
                       >
                         <Play className="h-4 w-4 text-emerald-400" /> Start
                       </button>
                       <button
                         type="button"
-                        onClick={async () => {
-                          if (rig.status === "paused") await client.rigs.resume(rig.id);
-                          else await client.rigs.pause(rig.id);
-                          await loadConsoleData();
-                        }}
+                        onClick={() =>
+                          void runAction(async () => {
+                            if (rig.status === "paused") await client.rigs.resume(rig.id);
+                            else await client.rigs.pause(rig.id);
+                            await loadConsoleData();
+                          }, rig.status === "paused" ? `Resumed ${rig.name}` : `Paused ${rig.name}`)
+                        }
                         className="op-btn-secondary inline-flex min-h-[48px] items-center justify-center gap-1 rounded-lg text-xs font-semibold"
                       >
                         <Pause className="h-4 w-4 text-amber-300" />{" "}
@@ -364,10 +406,12 @@ export function KioskPage() {
                       </button>
                       <button
                         type="button"
-                        onClick={async () => {
-                          await client.rigs.end(rig.id);
-                          await loadConsoleData();
-                        }}
+                        onClick={() =>
+                          void runAction(async () => {
+                            await client.rigs.end(rig.id);
+                            await loadConsoleData();
+                          }, `Ended session on ${rig.name}`)
+                        }
                         className="inline-flex min-h-[48px] items-center justify-center gap-1 rounded-lg border border-red-500/40 bg-red-500/15 text-xs font-semibold text-red-200"
                       >
                         <Square className="h-4 w-4" /> End
@@ -400,14 +444,15 @@ export function KioskPage() {
                       </div>
                       <button
                         type="button"
-                        onClick={async () => {
-                          await client.laps.update(lap.id, {
-                            isValid: !lap.isValid,
-                            invalidReason: lap.isValid ? "staff_strike" : null,
-                          });
-                          notify(lap.isValid ? "Lap struck" : "Lap restored", "success");
-                          await loadConsoleData();
-                        }}
+                        onClick={() =>
+                          void runAction(async () => {
+                            await client.laps.update(lap.id, {
+                              isValid: !lap.isValid,
+                              invalidReason: lap.isValid ? "staff_strike" : null,
+                            });
+                            await loadConsoleData();
+                          }, lap.isValid ? "Lap struck" : "Lap restored")
+                        }
                         className={`inline-flex min-h-[44px] items-center gap-1 rounded-lg px-3 text-xs font-semibold ${
                           lap.isValid
                             ? "border border-red-500/40 bg-red-500/15 text-red-200"
@@ -437,12 +482,13 @@ export function KioskPage() {
                   </div>
                   <button
                     type="button"
-                    onClick={async () => {
-                      const targetRig = ev.rigIds[0];
-                      if (!targetRig) return;
-                      await client.openTrack.assignNext(ev.id, targetRig);
-                      notify("Assigned next guest", "success");
-                    }}
+                    onClick={() =>
+                      void runAction(async () => {
+                        const targetRig = ev.rigIds[0];
+                        if (!targetRig) throw new Error("No rigs assigned to event");
+                        await client.openTrack.assignNext(ev.id, targetRig);
+                      }, "Assigned next guest")
+                    }
                     className="op-btn-primary min-h-[44px] rounded-lg px-4 text-xs uppercase"
                   >
                     Assign Next
@@ -482,10 +528,12 @@ export function KioskPage() {
                   <button
                     type="button"
                     disabled={rigs.length === 0}
-                    onClick={async () => {
-                      await client.challenges.sendRigs(ch.id, rigs.map((r) => r.id), 15);
-                      notify("Rigs sent into challenge", "success");
-                    }}
+                    onClick={() =>
+                      void runAction(
+                        () => client.challenges.sendRigs(ch.id, rigs.map((r) => r.id), 15),
+                        "Rigs sent into challenge",
+                      )
+                    }
                     className="op-btn-primary min-h-[44px] rounded-lg px-4 text-xs uppercase"
                   >
                     Send Rigs
@@ -525,22 +573,24 @@ export function KioskPage() {
                   <div className="flex gap-2">
                     <button
                       type="button"
-                      onClick={async () => {
-                        await client.ai.approve(apr.id);
-                        setApprovals((prev) => prev.filter((a) => a.id !== apr.id));
-                        notify("Approved", "success");
-                      }}
+                      onClick={() =>
+                        void runAction(async () => {
+                          await client.ai.approve(apr.id);
+                          setApprovals((prev) => prev.filter((a) => a.id !== apr.id));
+                        }, "Approved")
+                      }
                       className="inline-flex min-h-[48px] items-center gap-1.5 rounded-xl bg-emerald-600 px-5 text-sm font-semibold text-white"
                     >
                       <Check className="h-4 w-4" /> Approve
                     </button>
                     <button
                       type="button"
-                      onClick={async () => {
-                        await client.ai.reject(apr.id, "Rejected on kiosk");
-                        setApprovals((prev) => prev.filter((a) => a.id !== apr.id));
-                        notify("Rejected", "info");
-                      }}
+                      onClick={() =>
+                        void runAction(async () => {
+                          await client.ai.reject(apr.id, "Rejected on kiosk");
+                          setApprovals((prev) => prev.filter((a) => a.id !== apr.id));
+                        }, "Rejected")
+                      }
                       className="inline-flex min-h-[48px] items-center gap-1.5 rounded-xl border border-red-500/40 bg-red-500/15 px-5 text-sm font-semibold text-red-200"
                     >
                       <X className="h-4 w-4" /> Reject

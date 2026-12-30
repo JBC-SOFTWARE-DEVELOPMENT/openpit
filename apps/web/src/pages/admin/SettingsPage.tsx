@@ -18,6 +18,7 @@ import {
 import { api } from "../../lib/api.js";
 import { useToast, useVenue } from "../../lib/context.js";
 import { formatDateTime } from "../../lib/format.js";
+import { isHexColor, safeAssetUrl } from "../../lib/validation.js";
 import type {
   AiAuditLogItem,
   ApiKeyItem,
@@ -65,6 +66,18 @@ export function SettingsPage() {
   const [peerSlug, setPeerSlug] = useState("");
   const [peerSecret, setPeerSecret] = useState("");
 
+  const runAction = useCallback(
+    async (fn: () => Promise<unknown>, successMsg?: string) => {
+      try {
+        await fn();
+        if (successMsg) notify(successMsg, "success");
+      } catch (err) {
+        notify(err instanceof Error ? err.message : "Action failed", "error");
+      }
+    },
+    [notify],
+  );
+
   const loadAll = useCallback(async () => {
     try {
       setError(null);
@@ -98,16 +111,35 @@ export function SettingsPage() {
   const handleSaveSettings = async (e: FormEvent) => {
     e.preventDefault();
     if (!settings) return;
+    if (settings.primaryColor && !isHexColor(settings.primaryColor)) {
+      notify("Primary color must be a valid hex value (e.g. #ff3b30).", "error");
+      return;
+    }
+    if (settings.accentColor && !isHexColor(settings.accentColor)) {
+      notify("Accent color must be a valid hex value (e.g. #00e5a0).", "error");
+      return;
+    }
+    const checkedLogo = settings.logoUrl ? safeAssetUrl(settings.logoUrl) : null;
+    if (settings.logoUrl && !checkedLogo) {
+      notify("Logo URL must be http://, https://, or a relative /path.", "error");
+      return;
+    }
+    const checkedVideo = settings.idleVideoUrl ? safeAssetUrl(settings.idleVideoUrl) : null;
+    if (settings.idleVideoUrl && !checkedVideo) {
+      notify("Idle video URL must be http://, https://, or a relative /path.", "error");
+      return;
+    }
+
     try {
       await api.settings.update({
         name: settings.name,
         slug: settings.slug,
-        logoUrl: settings.logoUrl,
-        primaryColor: settings.primaryColor,
-        accentColor: settings.accentColor,
+        logoUrl: checkedLogo,
+        primaryColor: settings.primaryColor?.trim() || null,
+        accentColor: settings.accentColor?.trim() || null,
         idleHeadline: settings.idleHeadline,
         idlePrompt: settings.idlePrompt,
-        idleVideoUrl: settings.idleVideoUrl,
+        idleVideoUrl: checkedVideo,
         rigLauncherPolicy: settings.rigLauncherPolicy,
         mcpApprovalMode: settings.mcpApprovalMode,
       });
@@ -133,7 +165,7 @@ export function SettingsPage() {
         </div>
         <button
           type="button"
-          onClick={() => void api.settings.downloadBackup()}
+          onClick={() => void runAction(() => api.settings.downloadBackup())}
           className="op-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs uppercase tracking-wider"
         >
           <Database className="h-3.5 w-3.5 text-[var(--op-accent)]" /> Download SQLite Backup
@@ -262,12 +294,17 @@ export function SettingsPage() {
             </select>
             <button
               type="button"
-              onClick={async () => {
-                const res = await api.pairings.create({ kind: pairKind, label: pairLabel.trim() || "Device" });
-                setGeneratedCode(res.pairingCode);
-                notify(`Generated pairing code ${res.pairingCode}`, "success");
-                await loadAll();
-              }}
+              onClick={() =>
+                void runAction(async () => {
+                  const res = await api.pairings.create({
+                    kind: pairKind,
+                    label: pairLabel.trim() || "Device",
+                  });
+                  setGeneratedCode(res.pairingCode);
+                  notify(`Generated pairing code ${res.pairingCode}`, "success");
+                  await loadAll();
+                })
+              }
               className="op-btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 text-xs uppercase"
             >
               <Tablet className="h-3.5 w-3.5" /> Generate Code
@@ -296,11 +333,12 @@ export function SettingsPage() {
                 {!p.revoked && (
                   <button
                     type="button"
-                    onClick={async () => {
-                      await api.pairings.revoke(p.id);
-                      notify("Pairing revoked", "info");
-                      await loadAll();
-                    }}
+                    onClick={() =>
+                      void runAction(async () => {
+                        await api.pairings.revoke(p.id);
+                        await loadAll();
+                      }, "Pairing revoked")
+                    }
                     className="text-red-400 hover:text-red-300"
                   >
                     Revoke
@@ -323,13 +361,14 @@ export function SettingsPage() {
             <button
               type="button"
               disabled={!keyLabel.trim()}
-              onClick={async () => {
-                const res = await api.apiKeys.create({ label: keyLabel.trim(), scope: keyScope });
-                setCreatedKey(res.key);
-                setKeyLabel("");
-                notify("API key created", "success");
-                await loadAll();
-              }}
+              onClick={() =>
+                void runAction(async () => {
+                  const res = await api.apiKeys.create({ label: keyLabel.trim(), scope: keyScope });
+                  setCreatedKey(res.key);
+                  setKeyLabel("");
+                  await loadAll();
+                }, "API key created")
+              }
               className="op-btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 text-xs uppercase"
             >
               <KeyRound className="h-3.5 w-3.5" /> Create
@@ -354,11 +393,12 @@ export function SettingsPage() {
                 {!k.revoked ? (
                   <button
                     type="button"
-                    onClick={async () => {
-                      await api.apiKeys.revoke(k.id);
-                      notify("API key revoked", "info");
-                      await loadAll();
-                    }}
+                    onClick={() =>
+                      void runAction(async () => {
+                        await api.apiKeys.revoke(k.id);
+                        await loadAll();
+                      }, "API key revoked")
+                    }
                     className="text-red-400 hover:text-red-300"
                   >
                     Revoke
@@ -381,13 +421,14 @@ export function SettingsPage() {
             <button
               type="button"
               disabled={!whLabel.trim() || !whUrl.trim()}
-              onClick={async () => {
-                await api.webhooks.create({ label: whLabel.trim(), url: whUrl.trim() });
-                setWhLabel("");
-                setWhUrl("");
-                notify("Webhook added", "success");
-                await loadAll();
-              }}
+              onClick={() =>
+                void runAction(async () => {
+                  await api.webhooks.create({ label: whLabel.trim(), url: whUrl.trim() });
+                  setWhLabel("");
+                  setWhUrl("");
+                  await loadAll();
+                }, "Webhook added")
+              }
               className="op-btn-secondary inline-flex items-center justify-center gap-1 rounded-lg text-xs uppercase"
             >
               <Webhook className="h-3.5 w-3.5" /> Add Webhook
@@ -403,20 +444,19 @@ export function SettingsPage() {
                 <div className="flex shrink-0 gap-2">
                   <button
                     type="button"
-                    onClick={async () => {
-                      await api.webhooks.test(w.id);
-                      notify("Test webhook sent", "info");
-                    }}
+                    onClick={() => void runAction(() => api.webhooks.test(w.id), "Test webhook sent")}
                     className="text-sky-300 hover:underline inline-flex items-center gap-1"
                   >
                     <Send className="h-3 w-3" /> Test
                   </button>
                   <button
                     type="button"
-                    onClick={async () => {
-                      await api.webhooks.delete(w.id);
-                      await loadAll();
-                    }}
+                    onClick={() =>
+                      void runAction(async () => {
+                        await api.webhooks.delete(w.id);
+                        await loadAll();
+                      }, "Webhook deleted")
+                    }
                     className="text-red-400"
                     aria-label={`Delete ${w.label}`}
                   >
@@ -435,13 +475,14 @@ export function SettingsPage() {
             <button
               type="button"
               disabled={!dcLabel.trim() || !dcUrl.trim()}
-              onClick={async () => {
-                await api.discord.create({ label: dcLabel.trim(), webhookUrl: dcUrl.trim() });
-                setDcLabel("");
-                setDcUrl("");
-                notify("Discord integration added", "success");
-                await loadAll();
-              }}
+              onClick={() =>
+                void runAction(async () => {
+                  await api.discord.create({ label: dcLabel.trim(), webhookUrl: dcUrl.trim() });
+                  setDcLabel("");
+                  setDcUrl("");
+                  await loadAll();
+                }, "Discord integration added")
+              }
               className="op-btn-secondary inline-flex items-center justify-center gap-1 rounded-lg text-xs uppercase"
             >
               Add Discord
@@ -457,20 +498,19 @@ export function SettingsPage() {
                 <div className="flex shrink-0 gap-2">
                   <button
                     type="button"
-                    onClick={async () => {
-                      await api.discord.test(d.id);
-                      notify("Test Discord ping sent", "info");
-                    }}
+                    onClick={() => void runAction(() => api.discord.test(d.id), "Test Discord ping sent")}
                     className="text-sky-300 hover:underline inline-flex items-center gap-1"
                   >
                     <Send className="h-3 w-3" /> Test
                   </button>
                   <button
                     type="button"
-                    onClick={async () => {
-                      await api.discord.delete(d.id);
-                      await loadAll();
-                    }}
+                    onClick={() =>
+                      void runAction(async () => {
+                        await api.discord.delete(d.id);
+                        await loadAll();
+                      }, "Discord integration deleted")
+                    }
                     className="text-red-400"
                     aria-label={`Delete ${d.label}`}
                   >
@@ -490,11 +530,13 @@ export function SettingsPage() {
         actions={
           <button
             type="button"
-            onClick={async () => {
-              const res = await api.federation.sync();
-              notify(`Synced: ${res.delivered} delivered, ${res.failed} failed`, "info");
-              await loadAll();
-            }}
+            onClick={() =>
+              void runAction(async () => {
+                const res = await api.federation.sync();
+                notify(`Synced: ${res.delivered} delivered, ${res.failed} failed`, "info");
+                await loadAll();
+              })
+            }
             className="op-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs"
           >
             <RefreshCw className="h-3.5 w-3.5" /> Sync All
@@ -509,20 +551,21 @@ export function SettingsPage() {
           <button
             type="button"
             disabled={!peerName.trim() || !peerUrl.trim() || !peerSlug.trim() || !peerSecret.trim()}
-            onClick={async () => {
-              await api.federation.createPeer({
-                hubName: peerName.trim(),
-                hubUrl: peerUrl.trim(),
-                venueSlug: peerSlug.trim(),
-                sharedSecret: peerSecret,
-              });
-              setPeerName("");
-              setPeerUrl("");
-              setPeerSlug("");
-              setPeerSecret("");
-              notify("Federation peer added", "success");
-              await loadAll();
-            }}
+            onClick={() =>
+              void runAction(async () => {
+                await api.federation.createPeer({
+                  hubName: peerName.trim(),
+                  hubUrl: peerUrl.trim(),
+                  venueSlug: peerSlug.trim(),
+                  sharedSecret: peerSecret,
+                });
+                setPeerName("");
+                setPeerUrl("");
+                setPeerSlug("");
+                setPeerSecret("");
+                await loadAll();
+              }, "Federation peer added")
+            }
             className="op-btn-primary inline-flex items-center justify-center gap-1 rounded-lg text-xs uppercase"
           >
             <Globe className="h-3.5 w-3.5" /> Add Peer
@@ -539,31 +582,37 @@ export function SettingsPage() {
               <div className="flex gap-2">
                 <button
                   type="button"
-                  onClick={async () => {
-                    const res = await api.federation.sync(peer.id);
-                    notify(`Sync: ${res.delivered}/${res.attempted} delivered`, "success");
-                    await loadAll();
-                  }}
+                  onClick={() =>
+                    void runAction(async () => {
+                      const res = await api.federation.sync(peer.id);
+                      notify(`Sync: ${res.delivered}/${res.attempted} delivered`, "success");
+                      await loadAll();
+                    })
+                  }
                   className="op-btn-secondary rounded px-2.5 py-1"
                 >
                   Sync
                 </button>
                 <button
                   type="button"
-                  onClick={async () => {
-                    await api.federation.pull(peer.id);
-                    notify(`Pulled global times from ${peer.hubName}`, "success");
-                  }}
+                  onClick={() =>
+                    void runAction(
+                      () => api.federation.pull(peer.id),
+                      `Pulled global times from ${peer.hubName}`,
+                    )
+                  }
                   className="op-btn-secondary rounded px-2.5 py-1"
                 >
                   Pull
                 </button>
                 <button
                   type="button"
-                  onClick={async () => {
-                    await api.federation.deletePeer(peer.id);
-                    await loadAll();
-                  }}
+                  onClick={() =>
+                    void runAction(async () => {
+                      await api.federation.deletePeer(peer.id);
+                      await loadAll();
+                    }, "Federation peer deleted")
+                  }
                   className="text-red-400 p-1"
                   aria-label={`Delete peer ${peer.hubName}`}
                 >

@@ -58,6 +58,7 @@ export function LapEditorPage() {
   }, [simFilter, trackFilter, carFilter, validFilter]);
 
   useEffect(() => {
+    setSelectedIds([]);
     void loadData();
   }, [loadData]);
 
@@ -98,6 +99,19 @@ export function LapEditorPage() {
     }
   };
 
+  const handleExportCsv = async () => {
+    try {
+      await api.laps.exportCsv({
+        sim: simFilter || undefined,
+        trackSlug: trackFilter || undefined,
+        carSlug: carFilter || undefined,
+        isValid: validFilter || undefined,
+      });
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "CSV export failed", "error");
+    }
+  };
+
   const driverName = (id?: string | null) =>
     id ? drivers.find((d) => d.id === id)?.displayName ?? id.slice(0, 8) : "Unassigned";
 
@@ -115,14 +129,7 @@ export function LapEditorPage() {
         <div className="flex gap-2">
           <button
             type="button"
-            onClick={() =>
-              void api.laps.exportCsv({
-                sim: simFilter || undefined,
-                trackSlug: trackFilter || undefined,
-                carSlug: carFilter || undefined,
-                isValid: validFilter || undefined,
-              })
-            }
+            onClick={() => void handleExportCsv()}
             className="op-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs uppercase tracking-wider"
           >
             <Download className="h-3.5 w-3.5" /> Export CSV
@@ -250,13 +257,19 @@ export function LapEditorPage() {
                         <div className="inline-flex gap-1.5">
                           <button
                             type="button"
-                            onClick={async () => {
-                              await api.laps.update(lap.id, {
-                                isValid: !lap.isValid,
-                                invalidReason: lap.isValid ? "manual_strike" : null,
-                              });
-                              notify(lap.isValid ? "Lap invalidated" : "Lap restored", "success");
-                              await loadData();
+                            onClick={() => {
+                              void (async () => {
+                                try {
+                                  await api.laps.update(lap.id, {
+                                    isValid: !lap.isValid,
+                                    invalidReason: lap.isValid ? "manual_strike" : null,
+                                  });
+                                  notify(lap.isValid ? "Lap invalidated" : "Lap restored", "success");
+                                  await loadData();
+                                } catch (err) {
+                                  notify(err instanceof Error ? err.message : "Failed to update lap", "error");
+                                }
+                              })();
                             }}
                             className="op-btn-secondary rounded px-2 py-1 text-[11px]"
                           >

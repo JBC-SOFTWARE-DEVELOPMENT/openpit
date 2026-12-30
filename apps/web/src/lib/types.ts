@@ -25,7 +25,7 @@ export interface SafeAdminUser {
 export interface AuthStatusResponse {
   needsSetup: boolean;
   authenticated: boolean;
-  authKind: "anonymous" | "admin" | "kiosk" | "tv" | "api_key" | "rig";
+  authKind: "anonymous" | "admin" | "kiosk" | "api_key" | "rig";
   user: SafeAdminUser | null;
 }
 
@@ -172,16 +172,23 @@ export interface OpenTrackGuest {
   createdAt: string;
 }
 
+export interface GeneratedBundleFile {
+  path: string;
+  content: string;
+  contentType: string;
+}
+
 export interface ExternalBundleResult {
+  mode: "external";
+  sim: SimId;
   serverHost: string;
   udpPort: number;
-  tcpPort?: number;
-  httpPort?: number;
-  joinUri: string;
-  files?: Record<string, string>;
-  serverCfg?: string;
-  entryListIni?: string;
-  [key: string]: unknown;
+  tcpPort: number;
+  httpPort: number;
+  pluginLocalPort: number;
+  pluginAddress: string;
+  joinUri: string | null;
+  files: GeneratedBundleFile[];
 }
 
 export interface ChallengeRecord {

@@ -6,10 +6,12 @@ import { useState, type FormEvent } from "react";
 import { Lock, Gauge } from "lucide-react";
 import { api } from "../../lib/api.js";
 import { useVenue } from "../../lib/context.js";
+import { safeAssetUrl } from "../../lib/validation.js";
 import { ErrorBanner } from "../../components/ui.js";
 
 export function LoginPage({ onAuthenticated }: { onAuthenticated: () => void }) {
   const { venue } = useVenue();
+  const safeLogoUrl = safeAssetUrl(venue.logoUrl);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -34,8 +36,8 @@ export function LoginPage({ onAuthenticated }: { onAuthenticated: () => void }) 
       <div className="op-panel w-full max-w-sm overflow-hidden shadow-2xl">
         <div className="border-b border-[#273041] bg-[#0e1218] px-6 py-5">
           <div className="flex items-center gap-3">
-            {venue.logoUrl ? (
-              <img src={venue.logoUrl} alt={venue.name} className="h-10 w-10 rounded-lg object-cover" />
+            {safeLogoUrl ? (
+              <img src={safeLogoUrl} alt={venue.name} className="h-10 w-10 rounded-lg object-cover" />
             ) : (
               <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-[var(--op-primary)] text-white">
                 <Gauge className="h-5 w-5" />

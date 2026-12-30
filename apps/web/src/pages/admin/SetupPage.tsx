@@ -7,6 +7,7 @@ import { Flag, ShieldCheck } from "lucide-react";
 import { api } from "../../lib/api.js";
 import { useVenue } from "../../lib/context.js";
 import { slugifyLabel } from "../../lib/format.js";
+import { isHexColor } from "../../lib/validation.js";
 import { ErrorBanner } from "../../components/ui.js";
 
 export function SetupPage({ onAuthenticated }: { onAuthenticated: () => void }) {
@@ -21,6 +22,10 @@ export function SetupPage({ onAuthenticated }: { onAuthenticated: () => void }) 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (!isHexColor(primaryColor)) {
+      setError("Primary color must be a valid hex color (e.g. #ff3b30).");
+      return;
+    }
     setSubmitting(true);
     try {
       await api.auth.setup({ username: username.trim(), password });
@@ -29,7 +34,7 @@ export function SetupPage({ onAuthenticated }: { onAuthenticated: () => void }) 
         await api.settings.update({
           name: trimmedVenue,
           slug: slugifyLabel(trimmedVenue, "openpit-venue"),
-          primaryColor,
+          primaryColor: primaryColor.trim(),
         });
         await refreshVenue();
       }

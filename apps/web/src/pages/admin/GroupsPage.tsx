@@ -38,15 +38,15 @@ export function GroupsPage() {
       const [gRes, rRes] = await Promise.all([api.groups.list(), api.rigs.list()]);
       setGroups(gRes.groups);
       setRigs(rRes.rigs);
-      if (selectedRigs.length === 0 && rRes.rigs.length > 0) {
-        setSelectedRigs(rRes.rigs.slice(0, 2).map((r) => r.id));
+      if (rRes.rigs.length > 0) {
+        setSelectedRigs((prev) => (prev.length > 0 ? prev : rRes.rigs.slice(0, 2).map((r) => r.id)));
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load group lobbies");
     } finally {
       setLoading(false);
     }
-  }, [selectedRigs.length]);
+  }, []);
 
   useEffect(() => {
     void loadData();
@@ -325,20 +325,41 @@ export function GroupsPage() {
       >
         {bundle && (
           <div className="space-y-3">
-            <div className="flex items-center gap-2 rounded-lg border border-[#273041] bg-[#0c0f15] p-3 text-xs">
-              <Terminal className="h-4 w-4 text-sky-400" />
-              <code className="flex-1 truncate font-mono-num text-sky-300">{bundle.joinUri}</code>
-              <button
-                type="button"
-                onClick={() => void handleCopyUri(bundle.joinUri)}
-                className="op-btn-secondary rounded px-2 py-1 text-[11px]"
-              >
-                Copy
-              </button>
+            {bundle.joinUri && (
+              <div className="flex items-center gap-2 rounded-lg border border-[#273041] bg-[#0c0f15] p-3 text-xs">
+                <Terminal className="h-4 w-4 text-sky-400" />
+                <code className="flex-1 truncate font-mono-num text-sky-300">{bundle.joinUri}</code>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyUri(bundle.joinUri!)}
+                  className="op-btn-secondary rounded px-2 py-1 text-[11px]"
+                >
+                  Copy
+                </button>
+              </div>
+            )}
+            <div className="rounded-lg border border-[#273041] bg-[#0c0f15] px-3 py-2 font-mono-num text-[11px] text-slate-400">
+              {bundle.sim.toUpperCase()} · {bundle.serverHost} · UDP {bundle.udpPort} / TCP {bundle.tcpPort} / HTTP {bundle.httpPort}
             </div>
-            <pre className="max-h-96 overflow-auto rounded-lg border border-[#273041] bg-[#0a0c10] p-3 font-mono-num text-[11px] text-slate-300">
-              {JSON.stringify(bundle, null, 2)}
-            </pre>
+            {bundle.files.length > 0 ? (
+              <div className="space-y-2.5">
+                {bundle.files.map((file) => (
+                  <div key={file.path} className="overflow-hidden rounded-lg border border-[#273041] bg-[#0a0c10]">
+                    <div className="flex items-center justify-between border-b border-[#273041] bg-[#0e1218] px-3 py-1.5 font-mono-num text-[11px] text-slate-200">
+                      <span>{file.path}</span>
+                      <span className="text-slate-500">{file.contentType}</span>
+                    </div>
+                    <pre className="max-h-48 overflow-auto p-3 font-mono-num text-[11px] text-slate-300">
+                      {file.content}
+                    </pre>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <pre className="max-h-96 overflow-auto rounded-lg border border-[#273041] bg-[#0a0c10] p-3 font-mono-num text-[11px] text-slate-300">
+                {JSON.stringify(bundle, null, 2)}
+              </pre>
+            )}
           </div>
         )}
       </Modal>

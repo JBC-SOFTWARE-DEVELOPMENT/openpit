@@ -11,7 +11,7 @@ import type {
   Rig,
   TelemetryFrame,
 } from "@openpit/protocol";
-import type { AiApprovalItem } from "./types.js";
+import type { AdminRig, AiApprovalItem } from "./types.js";
 
 export type LiveChannel = "all" | "rigs" | "telemetry" | "boards" | "open_track" | "ai";
 
@@ -28,11 +28,26 @@ export interface VenueStreamState {
   telemetryByRig: Record<string, TelemetryFrame>;
   latestRigs: Record<string, Rig>;
   latestApprovals: AiApprovalItem[];
+  approvalRevision: number;
   recentLaps: Lap[];
   recentIncidents: IncidentEvent[];
   openTrackQueues: Record<string, OpenTrackGuest[]>;
   lastLeaderboardInvalidationAt: number;
   lastEventAt: number;
+}
+
+export function mergeRigUpdate(existing: AdminRig, incoming: Rig): AdminRig {
+  const merged: AdminRig = { ...existing, ...incoming };
+  if (incoming.activeSessionId === null || incoming.activeSessionId === undefined) {
+    merged.activeDriverId = null;
+    merged.activeDriverPublicId = null;
+    merged.clockEndsAt = null;
+    merged.clockStartedAt = null;
+    merged.clockWaitingSince = null;
+    merged.pausedAt = null;
+    merged.remainingMsOnPause = null;
+  }
+  return merged;
 }
 
 function buildWsUrl(options: UseVenueStreamOptions): string {
@@ -51,6 +66,7 @@ export function useVenueStream(options: UseVenueStreamOptions = {}): VenueStream
   const [telemetryByRig, setTelemetryByRig] = useState<Record<string, TelemetryFrame>>({});
   const [latestRigs, setLatestRigs] = useState<Record<string, Rig>>({});
   const [latestApprovals, setLatestApprovals] = useState<AiApprovalItem[]>([]);
+  const [approvalRevision, setApprovalRevision] = useState(0);
   const [recentLaps, setRecentLaps] = useState<Lap[]>([]);
   const [recentIncidents, setRecentIncidents] = useState<IncidentEvent[]>([]);
   const [openTrackQueues, setOpenTrackQueues] = useState<Record<string, OpenTrackGuest[]>>({});
@@ -61,6 +77,7 @@ export function useVenueStream(options: UseVenueStreamOptions = {}): VenueStream
   const timerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    retryRef.current = 0;
     if (!enabled || typeof WebSocket === "undefined") {
       setConnected(false);
       return;
@@ -69,8 +86,25 @@ export function useVenueStream(options: UseVenueStreamOptions = {}): VenueStream
     let disposed = false;
     let socket: WebSocket | null = null;
 
+    const clearReconnectTimer = () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+
+    const scheduleReconnect = () => {
+      if (disposed) return;
+      clearReconnectTimer();
+      const attempt = Math.min(retryRef.current + 1, 6);
+      retryRef.current = attempt;
+      const delayMs = Math.min(15_000, 500 * 2 ** attempt);
+      timerRef.current = window.setTimeout(connect, delayMs);
+    };
+
     const connect = () => {
       if (disposed) return;
+      clearReconnectTimer();
       try {
         socket = new WebSocket(buildWsUrl({ channel, sessionId, zone, token }));
       } catch {
@@ -134,30 +168,21 @@ export function useVenueStream(options: UseVenueStreamOptions = {}): VenueStream
               const next = prev.filter((a) => a.id !== msg.approval.id);
               return [msg.approval as AiApprovalItem, ...next];
             });
+            setApprovalRevision((r) => r + 1);
             break;
           case "ai.approval_resolved":
             setLatestApprovals((prev) => prev.filter((a) => a.id !== msg.approval.id));
+            setApprovalRevision((r) => r + 1);
             break;
         }
       };
-    };
-
-    const scheduleReconnect = () => {
-      if (disposed) return;
-      const attempt = Math.min(retryRef.current + 1, 6);
-      retryRef.current = attempt;
-      const delayMs = Math.min(15_000, 500 * 2 ** attempt);
-      timerRef.current = window.setTimeout(connect, delayMs);
     };
 
     connect();
 
     return () => {
       disposed = true;
-      if (timerRef.current !== null) {
-        window.clearTimeout(timerRef.current);
-        timerRef.current = null;
-      }
+      clearReconnectTimer();
       socket?.close();
     };
   }, [channel, sessionId, zone, token, enabled]);
@@ -167,6 +192,7 @@ export function useVenueStream(options: UseVenueStreamOptions = {}): VenueStream
     telemetryByRig,
     latestRigs,
     latestApprovals,
+    approvalRevision,
     recentLaps,
     recentIncidents,
     openTrackQueues,

@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useOutletContext } from "react-router-dom";
 import {
   Activity,
   Bot,
@@ -23,6 +24,7 @@ import { useToast } from "../../lib/context.js";
 import {
   formatCountdown,
   formatLapTime,
+  formatRemainingMs,
   formatSpeed,
   normalizeApprovalSummary,
 } from "../../lib/format.js";
@@ -34,7 +36,7 @@ import type {
   SessionRecord,
   SimulatorStatus,
 } from "../../lib/types.js";
-import { useVenueStream } from "../../lib/ws.js";
+import { mergeRigUpdate, useVenueStream, type VenueStreamState } from "../../lib/ws.js";
 import {
   CheckBadge,
   EmptyState,
@@ -48,7 +50,9 @@ import {
 
 export function ControlRoomPage() {
   const { notify } = useToast();
-  const stream = useVenueStream({ channel: "all" });
+  const outletCtx = useOutletContext<{ stream?: VenueStreamState } | null>();
+  const localStream = useVenueStream({ channel: "all", enabled: !outletCtx?.stream });
+  const stream = outletCtx?.stream ?? localStream;
 
   const [rigs, setRigs] = useState<AdminRig[]>([]);
   const [sessions, setSessions] = useState<SessionRecord[]>([]);
@@ -92,37 +96,46 @@ export function ControlRoomPage() {
       setDrivers(drvRes.drivers);
       setSimStatus(simRes);
       setApprovals(aprRes.approvals);
-      if (presetRes.presets.length > 0 && !selectedPresetId) {
-        setSelectedPresetId(presetRes.presets[0]!.id);
+      if (presetRes.presets.length > 0) {
+        setSelectedPresetId((prev) => prev || presetRes.presets[0]!.id);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load control room");
     } finally {
       setLoading(false);
     }
-  }, [selectedPresetId]);
+  }, []);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
 
-  // Merge live WS rig updates and approvals
+  // Merge live WS rig updates cleanly (clearing stale staff fields when session ends)
   useEffect(() => {
     if (Object.keys(stream.latestRigs).length === 0) return;
     setRigs((prev) =>
-      prev.map((rig) => (stream.latestRigs[rig.id] ? { ...rig, ...stream.latestRigs[rig.id] } : rig)),
+      prev.map((rig) =>
+        stream.latestRigs[rig.id] ? mergeRigUpdate(rig, stream.latestRigs[rig.id]!) : rig,
+      ),
     );
   }, [stream.latestRigs]);
 
+  // Re-fetch authoritative pending approvals whenever WS reports requested/resolved
   useEffect(() => {
-    if (stream.latestApprovals.length === 0) return;
-    setApprovals((prev) => {
-      const map = new Map<string, AiApprovalItem>();
-      for (const a of prev) map.set(a.id, a);
-      for (const a of stream.latestApprovals) map.set(a.id, a);
-      return Array.from(map.values()).filter((a) => a.status === "pending");
-    });
-  }, [stream.latestApprovals]);
+    if (stream.approvalRevision === 0) return;
+    let active = true;
+    void api.ai
+      .approvals("pending")
+      .then((res) => {
+        if (active) setApprovals(res.approvals);
+      })
+      .catch(() => {
+        // Keep current list on transient polling failure
+      });
+    return () => {
+      active = false;
+    };
+  }, [stream.approvalRevision]);
 
   // 1s ticker for live countdown clocks
   useEffect(() => {
@@ -479,7 +492,9 @@ export function ControlRoomPage() {
                     <div className="rounded-lg bg-[#161c27] px-2 py-2">
                       <div className="text-[10px] uppercase text-slate-500">Clock</div>
                       <div className="font-mono-num text-sm font-semibold text-amber-300">
-                        {formatCountdown(rig.clockEndsAt, nowMs)}
+                        {rig.status === "paused"
+                          ? formatRemainingMs(rig.remainingMsOnPause)
+                          : formatCountdown(rig.clockEndsAt, nowMs)}
                       </div>
                     </div>
                   </div>

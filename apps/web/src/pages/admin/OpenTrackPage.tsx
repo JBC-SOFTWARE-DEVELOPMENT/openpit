@@ -51,21 +51,33 @@ export function OpenTrackPage() {
   const [csvText, setCsvText] = useState("");
   const [moveTargets, setMoveTargets] = useState<Record<string, string>>({});
 
+  const runAction = useCallback(
+    async (fn: () => Promise<unknown>, successMsg: string) => {
+      try {
+        await fn();
+        notify(successMsg, "success");
+      } catch (err) {
+        notify(err instanceof Error ? err.message : "Action failed", "error");
+      }
+    },
+    [notify],
+  );
+
   const loadList = useCallback(async () => {
     try {
       setError(null);
       const [evRes, rigRes] = await Promise.all([api.openTrack.list(), api.rigs.list()]);
       setEvents(evRes.events);
       setRigs(rigRes.rigs);
-      if (!selectedId && evRes.events.length > 0) {
-        setSelectedId(evRes.events[0]!.id);
+      if (evRes.events.length > 0) {
+        setSelectedId((prev) => prev ?? evRes.events[0]!.id);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load Open Track events");
     } finally {
       setLoading(false);
     }
-  }, [selectedId]);
+  }, []);
 
   const loadDetail = useCallback(async (id: string) => {
     try {
@@ -429,7 +441,7 @@ export function OpenTrackPage() {
               actions={
                 activeEvent.leaderboardSlug ? (
                   <Link
-                    to={`/tv/board/${activeEvent.leaderboardSlug}`}
+                    to={`/tv/board/${encodeURIComponent(activeEvent.leaderboardSlug)}`}
                     className="op-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs"
                   >
                     <ExternalLink className="h-3.5 w-3.5" /> TV Board
@@ -445,11 +457,12 @@ export function OpenTrackPage() {
                       <span className="font-mono-num text-xs font-semibold text-white">{rigId}</span>
                       <button
                         type="button"
-                        onClick={async () => {
-                          await api.openTrack.assignNext(activeEvent.id, rigId);
-                          notify(`Assigned next guest to ${rigId}`, "success");
-                          await loadDetail(activeEvent.id);
-                        }}
+                        onClick={() =>
+                          void runAction(async () => {
+                            await api.openTrack.assignNext(activeEvent.id, rigId);
+                            await loadDetail(activeEvent.id);
+                          }, `Assigned next guest to ${rigId}`)
+                        }
                         className="text-[11px] font-semibold text-[var(--op-accent)] hover:underline"
                       >
                         Assign Next
@@ -458,33 +471,36 @@ export function OpenTrackPage() {
                     <div className="flex flex-wrap gap-1.5">
                       <button
                         type="button"
-                        onClick={async () => {
-                          await api.openTrack.addTime(activeEvent.id, rigId, 180);
-                          notify(`+3m added to ${rigId}`, "success");
-                          await loadDetail(activeEvent.id);
-                        }}
+                        onClick={() =>
+                          void runAction(async () => {
+                            await api.openTrack.addTime(activeEvent.id, rigId, 180);
+                            await loadDetail(activeEvent.id);
+                          }, `+3m added to ${rigId}`)
+                        }
                         className="op-btn-secondary inline-flex items-center gap-1 rounded px-2 py-1 text-[11px]"
                       >
                         <Timer className="h-3 w-3" /> Add Time
                       </button>
                       <button
                         type="button"
-                        onClick={async () => {
-                          await api.openTrack.pauseRig(activeEvent.id, rigId);
-                          notify(`Paused ${rigId}`, "info");
-                          await loadDetail(activeEvent.id);
-                        }}
+                        onClick={() =>
+                          void runAction(async () => {
+                            await api.openTrack.pauseRig(activeEvent.id, rigId);
+                            await loadDetail(activeEvent.id);
+                          }, `Paused ${rigId}`)
+                        }
                         className="op-btn-secondary inline-flex items-center gap-1 rounded px-2 py-1 text-[11px]"
                       >
                         <Pause className="h-3 w-3" /> Pause Rig
                       </button>
                       <button
                         type="button"
-                        onClick={async () => {
-                          await api.openTrack.resumeRig(activeEvent.id, rigId);
-                          notify(`Resumed ${rigId}`, "success");
-                          await loadDetail(activeEvent.id);
-                        }}
+                        onClick={() =>
+                          void runAction(async () => {
+                            await api.openTrack.resumeRig(activeEvent.id, rigId);
+                            await loadDetail(activeEvent.id);
+                          }, `Resumed ${rigId}`)
+                        }
                         className="op-btn-secondary inline-flex items-center gap-1 rounded px-2 py-1 text-[11px]"
                       >
                         <Play className="h-3 w-3" /> Resume
@@ -541,15 +557,16 @@ export function OpenTrackPage() {
                               {g.status === "assigned" || g.status === "queued" ? (
                                 <button
                                   type="button"
-                                  onClick={async () => {
-                                    await api.openTrack.startGuest(
-                                      activeEvent.id,
-                                      g.id,
-                                      g.assignedRigId ?? activeEvent.rigIds[0],
-                                    );
-                                    notify(`Started ${g.guestName}`, "success");
-                                    await loadDetail(activeEvent.id);
-                                  }}
+                                  onClick={() =>
+                                    void runAction(async () => {
+                                      await api.openTrack.startGuest(
+                                        activeEvent.id,
+                                        g.id,
+                                        g.assignedRigId ?? activeEvent.rigIds[0],
+                                      );
+                                      await loadDetail(activeEvent.id);
+                                    }, `Started ${g.guestName}`)
+                                  }
                                   className="op-btn-primary rounded px-2 py-1 text-[11px]"
                                 >
                                   Start
@@ -572,13 +589,14 @@ export function OpenTrackPage() {
                               </select>
                               <button
                                 type="button"
-                                onClick={async () => {
-                                  const target = moveTargets[g.id] ?? activeEvent.rigIds[0];
-                                  if (!target) return;
-                                  await api.openTrack.moveRig(activeEvent.id, g.id, target);
-                                  notify(`Moved ${g.guestName} to ${target}`, "success");
-                                  await loadDetail(activeEvent.id);
-                                }}
+                                onClick={() =>
+                                  void runAction(async () => {
+                                    const target = moveTargets[g.id] ?? activeEvent.rigIds[0];
+                                    if (!target) throw new Error("No target rig available");
+                                    await api.openTrack.moveRig(activeEvent.id, g.id, target);
+                                    await loadDetail(activeEvent.id);
+                                  }, `Moved ${g.guestName}`)
+                                }
                                 className="op-btn-secondary rounded px-2 py-1 text-[11px]"
                               >
                                 Move Rig
@@ -586,11 +604,12 @@ export function OpenTrackPage() {
 
                               <button
                                 type="button"
-                                onClick={async () => {
-                                  await api.openTrack.sendAgain(activeEvent.id, g.id);
-                                  notify(`${g.guestName} queued again`, "success");
-                                  await loadDetail(activeEvent.id);
-                                }}
+                                onClick={() =>
+                                  void runAction(async () => {
+                                    await api.openTrack.sendAgain(activeEvent.id, g.id);
+                                    await loadDetail(activeEvent.id);
+                                  }, `${g.guestName} queued again`)
+                                }
                                 className="op-btn-secondary inline-flex items-center gap-1 rounded px-2 py-1 text-[11px]"
                               >
                                 <RotateCcw className="h-3 w-3" /> Send Again

@@ -2,7 +2,7 @@
  * Copyright (c) 2026 JBC Software Development LLC & OpenPit Contributors
  * SPDX-License-Identifier: MIT
  */
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, act } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -11,9 +11,11 @@ import {
   formatLapTime,
   formatSpeed,
 } from "../src/lib/format.js";
-import { KIOSK_TOKEN_STORAGE_KEY } from "../src/lib/api.js";
+import { isHexColor, safeAssetUrl } from "../src/lib/validation.js";
+import { KIOSK_TOKEN_STORAGE_KEY, setKioskToken } from "../src/lib/api.js";
 import { ToastProvider, VenueProvider } from "../src/lib/context.js";
 import { ControlRoomPage } from "../src/pages/admin/ControlRoomPage.js";
+import { GroupsPage } from "../src/pages/admin/GroupsPage.js";
 import { LoginPage } from "../src/pages/admin/LoginPage.js";
 import { SetupPage } from "../src/pages/admin/SetupPage.js";
 import { KioskPage } from "../src/pages/kiosk/KioskPage.js";
@@ -35,6 +37,8 @@ function renderWithProviders(ui: React.ReactElement, initialEntries = ["/"]) {
   );
 }
 
+const mockSockets: MockWebSocket[] = [];
+
 class MockWebSocket {
   static CONNECTING = 0;
   static OPEN = 1;
@@ -46,7 +50,11 @@ class MockWebSocket {
   onerror: (() => void) | null = null;
   onmessage: ((ev: { data: string }) => void) | null = null;
   constructor(_url: string) {
+    mockSockets.push(this);
     queueMicrotask(() => this.onopen?.());
+  }
+  emit(payload: unknown) {
+    this.onmessage?.({ data: JSON.stringify(payload) });
   }
   close() {
     this.readyState = MockWebSocket.CLOSED;
@@ -55,6 +63,7 @@ class MockWebSocket {
 }
 
 beforeEach(() => {
+  mockSockets.length = 0;
   vi.restoreAllMocks();
   vi.stubGlobal("WebSocket", MockWebSocket);
 });
@@ -416,5 +425,268 @@ describe("KioskPage", () => {
         invalidReason: "staff_strike",
       });
     });
+  });
+
+  it("rejects non-kiosk pairing codes without storing token", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/public/venue")) {
+        return jsonResponse({ venue: { name: "Apex Lounge", slug: "apex" } });
+      }
+      if (url.endsWith("/api/v1/pairings/claim") && init?.method === "POST") {
+        return jsonResponse({
+          pairing: { id: "pair-tv", kind: "tv", label: "Lobby TV", paired: true, revoked: false },
+          token: "op_tv_should_not_store",
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderWithProviders(<KioskPage />);
+    fireEvent.change(await screen.findByLabelText(/Pairing Code/i), { target: { value: "123456" } });
+    fireEvent.click(screen.getByRole("button", { name: /Pair Kiosk/i }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/kiosk/i);
+    expect(window.localStorage.getItem(KIOSK_TOKEN_STORAGE_KEY)).toBeNull();
+  });
+
+  it("retains kiosk token on transient 503/network error during verify, clears on 401", async () => {
+    setKioskToken("op_kiosk_keep_me");
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/public/venue")) {
+        return jsonResponse({ venue: { name: "Apex Lounge", slug: "apex" } });
+      }
+      if (url.endsWith("/api/v1/auth/status")) {
+        return jsonResponse({ error: "Server restarting" }, 503);
+      }
+      if (url.endsWith("/api/v1/rigs")) return jsonResponse({ rigs: [] });
+      if (url.endsWith("/api/v1/drivers")) return jsonResponse({ drivers: [], total: 0 });
+      if (url.endsWith("/api/v1/presets")) return jsonResponse({ presets: [] });
+      if (url.endsWith("/api/v1/laps?limit=25")) return jsonResponse({ laps: [], total: 0 });
+      if (url.includes("/api/v1/ai/approvals?status=pending")) return jsonResponse({ approvals: [] });
+      return jsonResponse({}, 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { unmount } = renderWithProviders(<KioskPage />);
+    expect(await screen.findByRole("button", { name: /^Rigs$/i })).toBeInTheDocument();
+    expect(window.localStorage.getItem(KIOSK_TOKEN_STORAGE_KEY)).toBe("op_kiosk_keep_me");
+    unmount();
+
+    // Now simulate 401 -> token should be cleared and pairing screen shown
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/public/venue")) {
+        return jsonResponse({ venue: { name: "Apex Lounge", slug: "apex" } });
+      }
+      if (url.endsWith("/api/v1/auth/status")) {
+        return jsonResponse({ error: "Unauthorized" }, 401);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    renderWithProviders(<KioskPage />);
+    expect(await screen.findByLabelText(/Pairing Code/i)).toBeInTheDocument();
+    expect(window.localStorage.getItem(KIOSK_TOKEN_STORAGE_KEY)).toBeNull();
+  });
+});
+
+describe("validation helpers", () => {
+  it("validates safeAssetUrl and isHexColor", () => {
+    expect(safeAssetUrl("https://cdn.example.com/logo.png")).toBe("https://cdn.example.com/logo.png");
+    expect(safeAssetUrl("http://127.0.0.1:4100/logo.png")).toBe("http://127.0.0.1:4100/logo.png");
+    expect(safeAssetUrl("/assets/logo.png")).toBe("/assets/logo.png");
+    expect(safeAssetUrl("javascript:alert(1)")).toBeNull();
+    expect(safeAssetUrl("data:image/svg+xml,<svg/>")).toBeNull();
+    expect(safeAssetUrl("//evil.example.com/x.png")).toBeNull();
+    expect(safeAssetUrl("   ")).toBeNull();
+
+    expect(isHexColor("#ff3b30")).toBe(true);
+    expect(isHexColor("#0f8")).toBe(true);
+    expect(isHexColor("red; background:url(x)")).toBe(false);
+    expect(isHexColor("123456")).toBe(false);
+  });
+});
+
+describe("ControlRoomPage WS sync & stale field cleanup", () => {
+  it("re-fetches approvals on ai.approval_resolved and clears stale rig fields on session end", async () => {
+    let pendingApprovals = [
+      {
+        id: "apr-live",
+        toolName: "pause_rig",
+        impactSummary: "Pause Bay 02",
+        args: { rigId: "rig-2" },
+        status: "pending",
+        requestedAt: "2026-12-30T13:00:00Z",
+      },
+    ];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/public/venue")) {
+        return jsonResponse({ venue: { name: "Apex", slug: "apex", primaryColor: "#ff3b30" } });
+      }
+      if (url.endsWith("/api/v1/rigs")) {
+        return jsonResponse({
+          rigs: [
+            {
+              id: "rig-2",
+              name: "Bay 02",
+              zone: "main",
+              number: 2,
+              status: "paused",
+              launcherPolicy: "locked_to_staff",
+              activeSim: "ac",
+              activeSessionId: "sess-2",
+              activeDriverId: "drv-2",
+              clockEndsAt: "2026-12-30T14:00:00Z",
+              pausedAt: "2026-12-30T13:30:00Z",
+              remainingMsOnPause: 245_000,
+              createdAt: "2026-12-30T12:00:00Z",
+              updatedAt: "2026-12-30T12:00:00Z",
+            },
+          ],
+        });
+      }
+      if (url.endsWith("/api/v1/sessions")) return jsonResponse({ sessions: [] });
+      if (url.endsWith("/api/v1/presets")) return jsonResponse({ presets: [] });
+      if (url.endsWith("/api/v1/drivers")) {
+        return jsonResponse({
+          drivers: [
+            {
+              id: "drv-2",
+              publicId: "pub-2",
+              displayName: "Sora Takahashi",
+              handle: "sora",
+              tags: [],
+              isEventGuest: false,
+            },
+          ],
+          total: 1,
+        });
+      }
+      if (url.endsWith("/api/v1/simulator")) {
+        return jsonResponse({ active: false, sessionId: null, rigIds: [], state: null });
+      }
+      if (url.includes("/api/v1/ai/approvals?status=pending")) {
+        return jsonResponse({ approvals: pendingApprovals });
+      }
+      return jsonResponse({}, 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderWithProviders(<ControlRoomPage />);
+
+    expect(await screen.findByText("Bay 02")).toBeInTheDocument();
+    expect(screen.getByText("Sora Takahashi")).toBeInTheDocument();
+    expect(screen.getByText("04:05")).toBeInTheDocument(); // paused remainingMsOnPause
+    expect(screen.getByText(/Pause Bay 02/i)).toBeInTheDocument();
+
+    // Resolve approval via WS -> ControlRoomPage re-fetches and removes banner
+    pendingApprovals = [];
+    const ws = mockSockets[0]!;
+    await act(async () => {
+      ws.emit({
+        type: "ai.approval_resolved",
+        approval: {
+          id: "apr-live",
+          toolName: "pause_rig",
+          summary: "Pause Bay 02",
+          args: {},
+          status: "approved",
+          requestedBy: "mcp",
+          createdAt: "2026-12-30T13:00:00Z",
+          expiresAt: "2026-12-30T13:15:00Z",
+        },
+      });
+      ws.emit({
+        type: "rig.updated",
+        rig: {
+          id: "rig-2",
+          name: "Bay 02",
+          zone: "main",
+          number: 2,
+          status: "idle",
+          launcherPolicy: "locked_to_staff",
+          activeSim: null,
+          activeSessionId: null,
+          activeDriverPublicId: null,
+          enabled: true,
+          createdAt: "2026-12-30T12:00:00Z",
+          updatedAt: "2026-12-30T13:35:00Z",
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText(/Pause Bay 02/i)).not.toBeInTheDocument();
+      expect(screen.queryByText("Sora Takahashi")).not.toBeInTheDocument();
+      expect(screen.getByText("Unassigned")).toBeInTheDocument();
+      expect(screen.getByText("--:--")).toBeInTheDocument();
+    });
+  });
+});
+
+describe("GroupsPage ExternalBundleResult contract", () => {
+  it("hides joinUri bar when joinUri is null and displays generated bundle files", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/public/venue")) {
+        return jsonResponse({ venue: { name: "Apex", slug: "apex" } });
+      }
+      if (url.endsWith("/api/v1/groups") && !init?.method) {
+        return jsonResponse({
+          groups: [
+            {
+              id: "grp-1",
+              type: "group",
+              mode: "race_group",
+              status: "running",
+              title: "Friday ACC GT3",
+              zone: "main",
+              sim: "acc",
+              trackSlug: "spa",
+              carSlug: "ferrari_296_gt3",
+              durationMinutes: 30,
+              joinUri: null,
+              isPublicRemoteJoin: false,
+              createdAt: "2026-12-30T12:00:00Z",
+            },
+          ],
+        });
+      }
+      if (url.endsWith("/api/v1/rigs")) return jsonResponse({ rigs: [] });
+      if (url.endsWith("/api/v1/groups/grp-1/bundle") && init?.method === "POST") {
+        return jsonResponse({
+          mode: "external",
+          sim: "acc",
+          serverHost: "192.168.1.10",
+          udpPort: 9600,
+          tcpPort: 9600,
+          httpPort: 8081,
+          pluginLocalPort: 11000,
+          pluginAddress: "127.0.0.1:12000",
+          joinUri: null,
+          files: [
+            {
+              path: "cfg/configuration.json",
+              content: '{"udpPort":9600}',
+              contentType: "application/json",
+            },
+          ],
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderWithProviders(<GroupsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: /Config Bundle/i }));
+
+    expect(await screen.findByText("cfg/configuration.json")).toBeInTheDocument();
+    expect(screen.getByText('{"udpPort":9600}')).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Copy$/i })).not.toBeInTheDocument();
   });
 });
