@@ -185,6 +185,34 @@ importers:
         specifier: ^3.1.0
         version: 3.2.7(@types/node@22.20.8)(tsx@4.23.16)
 
+  apps/hub:
+    dependencies:
+      '@fastify/cookie':
+        specifier: ^11.0.0
+        version: 11.1.6
+      '@fastify/cors':
+        specifier: ^10.0.0
+        version: 10.1.0
+      '@openpit/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
+      '@openpit/sim-adapters':
+        specifier: workspace:*
+        version: link:../../packages/sim-adapters
+      fastify:
+        specifier: ^5.2.0
+        version: 5.12.10
+      zod:
+        specifier: ^3.24.0
+        version: 3.25.76
+    devDependencies:
+      '@openpit/venue-server':
+        specifier: workspace:*
+        version: link:../venue-server
+      tsx:
+        specifier: ^4.19.0
+        version: 4.23.16
+
   apps/venue-server:
     dependencies:
       '@fastify/cookie':
