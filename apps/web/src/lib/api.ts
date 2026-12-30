@@ -27,7 +27,13 @@ import type {
   OpenTrackGuest,
   OrganizationRecord,
   OutboxItem,
+  PublicDriverProfile,
+  PublicFormSubmitResponse,
+  PublicGroupSummary,
+  PublicLeaderboardResponse,
+  PublicSignupForm,
   PublicVenueInfo,
+  RigPolicyResponse,
   SafeAdminUser,
   SessionRecord,
   SignupFormRecord,
@@ -37,6 +43,7 @@ import type {
 } from "./types.js";
 
 export const KIOSK_TOKEN_STORAGE_KEY = "openpit_kiosk_token";
+export const RIG_TOKEN_STORAGE_KEY = "openpit_rig_token";
 
 export class ApiError extends Error {
   constructor(
@@ -64,6 +71,22 @@ export function setKioskToken(token: string): void {
 
 export function clearKioskToken(): void {
   window.localStorage.removeItem(KIOSK_TOKEN_STORAGE_KEY);
+}
+
+export function getRigToken(): string | null {
+  try {
+    return window.localStorage.getItem(RIG_TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setRigToken(token: string): void {
+  window.localStorage.setItem(RIG_TOKEN_STORAGE_KEY, token);
+}
+
+export function clearRigToken(): void {
+  window.localStorage.removeItem(RIG_TOKEN_STORAGE_KEY);
 }
 
 export interface RequestOptions extends Omit<RequestInit, "body"> {
@@ -174,6 +197,37 @@ export function createApiClient(token?: string | null) {
   return {
     public: {
       venue: () => req<{ venue: PublicVenueInfo }>("/api/v1/public/venue"),
+      leaderboards: () => req<{ leaderboards: LeaderboardRecord[] }>("/api/v1/public/leaderboards"),
+      leaderboard: (slug: string, query?: Record<string, string | number | boolean | undefined | null>) =>
+        req<PublicLeaderboardResponse>(
+          `/api/v1/public/leaderboards/${encodeURIComponent(slug)}${buildQuery(query ?? {})}`,
+        ),
+      driver: (publicId: string) =>
+        req<{ driver: PublicDriverProfile }>(
+          `/api/v1/public/drivers/${encodeURIComponent(publicId)}`,
+        ),
+      form: (slug: string) =>
+        req<{ form: PublicSignupForm }>(`/api/v1/public/forms/${encodeURIComponent(slug)}`),
+      submitForm: (
+        slug: string,
+        body: {
+          displayName: string;
+          handle?: string;
+          email?: string | null;
+          phone?: string | null;
+          passportId?: string | null;
+          organizationSlug?: string;
+          waiverAccepted: true;
+          waiverVersion: string;
+          answers: Record<string, unknown>;
+          sponsorOptIn: boolean;
+        },
+      ) =>
+        req<PublicFormSubmitResponse>(`/api/v1/public/forms/${encodeURIComponent(slug)}/submit`, {
+          method: "POST",
+          body,
+        }),
+      groups: () => req<{ groups: PublicGroupSummary[] }>("/api/v1/public/groups"),
     },
     auth: {
       status: () => req<AuthStatusResponse>("/api/v1/auth/status"),
@@ -212,6 +266,9 @@ export function createApiClient(token?: string | null) {
     },
     rigs: {
       list: (zone?: string) => req<{ rigs: AdminRig[] }>(`/api/v1/rigs${buildQuery({ zone })}`),
+      get: (id: string) => req<{ rig: AdminRig }>(`/api/v1/rigs/${encodeURIComponent(id)}`),
+      policy: (id: string) =>
+        req<RigPolicyResponse>(`/api/v1/rigs/${encodeURIComponent(id)}/policy`),
       create: (body: { id?: string; name: string; zone?: string; sortOrder?: number; launcherPolicyOverride?: RigLauncherPolicy | null }) =>
         req<{ rig: AdminRig; rigToken: string }>("/api/v1/rigs", { method: "POST", body }),
       startClock: (id: string) =>
@@ -379,6 +436,11 @@ export function createApiClient(token?: string | null) {
           method: "POST",
           body: body ?? {},
         }),
+      join: (id: string, body: { rigId: string; driverId?: string | null; carSlug?: string }) =>
+        req<{ session: SessionRecord; rig: AdminRig }>(
+          `/api/v1/groups/${encodeURIComponent(id)}/join`,
+          { method: "POST", body },
+        ),
     },
     challenges: {
       list: (status?: "draft" | "active" | "closed") =>

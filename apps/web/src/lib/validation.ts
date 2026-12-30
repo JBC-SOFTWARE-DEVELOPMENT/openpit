@@ -14,8 +14,8 @@ export function safeAssetUrl(url: string | null | undefined): string | null {
   if (!url) return null;
   const trimmed = url.trim();
   if (!trimmed) return null;
-  // Allow single-leading-slash relative paths (reject protocol-relative "//evil")
-  if (/^\/(?!\/)/.test(trimmed)) {
+  // Allow single-leading-slash relative paths (reject protocol-relative "//evil" and "/\evil")
+  if (/^\/(?![/\\])/.test(trimmed)) {
     return trimmed;
   }
   try {

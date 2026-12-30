@@ -3,10 +3,19 @@
  * SPDX-License-Identifier: MIT
  */
 import { useCallback, useEffect, useState } from "react";
-import { BrowserRouter, Link, Navigate, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Link, Route, Routes } from "react-router-dom";
+import {
+  Flag,
+  Gamepad2,
+  LayoutDashboard,
+  Tablet,
+  Trophy,
+  Tv,
+} from "lucide-react";
 import { api } from "./lib/api.js";
-import { ToastProvider, VenueProvider } from "./lib/context.js";
+import { ToastProvider, useVenue, VenueProvider } from "./lib/context.js";
 import type { AuthStatusResponse } from "./lib/types.js";
+import { isHexColor, safeAssetUrl } from "./lib/validation.js";
 import { LoadingState } from "./components/ui.js";
 import { AdminLayout } from "./pages/admin/AdminLayout.js";
 import { CompetitionsPage } from "./pages/admin/CompetitionsPage.js";
@@ -20,6 +29,12 @@ import { OpenTrackPage } from "./pages/admin/OpenTrackPage.js";
 import { SettingsPage } from "./pages/admin/SettingsPage.js";
 import { SetupPage } from "./pages/admin/SetupPage.js";
 import { KioskPage } from "./pages/kiosk/KioskPage.js";
+import { DriverProfilePage } from "./pages/public/DriverProfilePage.js";
+import { PublicLeaderboardsPage } from "./pages/public/PublicLeaderboardsPage.js";
+import { RegisterPage } from "./pages/public/RegisterPage.js";
+import { RigLauncherPage } from "./pages/rig/RigLauncherPage.js";
+import { LeaderboardTvPage } from "./pages/tv/LeaderboardTvPage.js";
+import { LiveTrackTvPage } from "./pages/tv/LiveTrackTvPage.js";
 
 function AdminGate() {
   const [status, setStatus] = useState<AuthStatusResponse | null>(null);
@@ -67,20 +82,107 @@ function AdminGate() {
   return <AdminLayout user={status.user} onLogout={handleLogout} />;
 }
 
-function PlaceholderRoute({ title, subtitle }: { title: string; subtitle: string }) {
+const PORTAL_CARDS = [
+  {
+    to: "/admin",
+    title: "Admin Control Room",
+    description: "Manage rigs, sessions, Open Track queues, leagues, Lap Editor, and settings.",
+    icon: LayoutDashboard,
+  },
+  {
+    to: "/kiosk",
+    title: "Staff Kiosk",
+    description: "Pair front-desk tablets for touch session control, check-ins, and AI approvals.",
+    icon: Tablet,
+  },
+  {
+    to: "/tv/live",
+    title: "Live Pit Wall TV",
+    description: "Real-time SVG track map, timing tower, traffic lives, and incident banners.",
+    icon: Tv,
+  },
+  {
+    to: "/leaderboards",
+    title: "Public Leaderboards",
+    description: "Browse hotlap and traffic boards with fullscreen 16:9 and 9:16 TV modes.",
+    icon: Trophy,
+  },
+  {
+    to: "/rig/rig-1",
+    title: "Rig Launcher Demo",
+    description: "Keyboard-free cockpit launcher with Gamepad, wheel, and WS navigation.",
+    icon: Gamepad2,
+  },
+] as const;
+
+function LandingHubPage() {
+  const { venue } = useVenue();
+  const primaryColor = isHexColor(venue.primaryColor) ? venue.primaryColor.trim() : "#ff3b30";
+  const accentColor = isHexColor(venue.accentColor) ? venue.accentColor.trim() : "#00e5a0";
+  const safeLogo = safeAssetUrl(venue.logoUrl);
+
   return (
-    <div className="op-grid-bg flex min-h-screen items-center justify-center p-6">
-      <div className="op-panel max-w-md p-6 text-center space-y-3">
-        <h1 className="font-display text-3xl font-bold uppercase tracking-wide text-white">
-          {title}
-        </h1>
-        <p className="text-sm text-slate-400">{subtitle}</p>
-        <Link
-          to="/admin"
-          className="op-btn-secondary inline-flex rounded-lg px-4 py-2 text-xs uppercase tracking-wider"
-        >
-          Back to Control Room
-        </Link>
+    <div
+      className="op-grid-bg flex min-h-screen flex-col items-center justify-center bg-[#0a0c10] px-6 py-12"
+      style={{
+        backgroundImage: `radial-gradient(circle at 20% 10%, ${primaryColor}22 0%, transparent 45%), radial-gradient(circle at 80% 90%, ${accentColor}16 0%, transparent 40%)`,
+      }}
+    >
+      <div className="w-full max-w-5xl space-y-8">
+        <header className="flex flex-col items-center gap-3 text-center">
+          {safeLogo ? (
+            <img
+              src={safeLogo}
+              alt={venue.name}
+              className="h-16 w-16 rounded-2xl border border-[#273041] bg-[#12161e] object-contain p-2 shadow-xl"
+            />
+          ) : (
+            <div
+              className="flex h-16 w-16 items-center justify-center rounded-2xl text-white shadow-xl"
+              style={{ backgroundColor: primaryColor }}
+            >
+              <Flag className="h-8 w-8" />
+            </div>
+          )}
+          <div className="font-mono-num text-xs uppercase tracking-[0.22em] text-slate-400">
+            OpenPit Sim-Racing Platform
+          </div>
+          <h1 className="font-display text-5xl font-bold uppercase tracking-wide text-white sm:text-6xl">
+            {venue.name}
+          </h1>
+          <p className="max-w-xl text-sm text-slate-400">
+            Select a venue surface below — all screens run directly from this single local origin.
+          </p>
+        </header>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {PORTAL_CARDS.map((card) => {
+            const Icon = card.icon;
+            return (
+              <Link
+                key={card.to}
+                to={card.to}
+                className="op-panel group flex flex-col justify-between gap-4 p-5 transition hover:border-slate-500 hover:bg-[#171d29]"
+              >
+                <div className="space-y-3">
+                  <div
+                    className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-[#273041] bg-[#0e1218] text-slate-200 transition group-hover:scale-105"
+                    style={{ color: accentColor }}
+                  >
+                    <Icon className="h-5 w-5" />
+                  </div>
+                  <h2 className="font-display text-2xl font-bold uppercase tracking-wide text-white">
+                    {card.title}
+                  </h2>
+                  <p className="text-xs leading-relaxed text-slate-400">{card.description}</p>
+                </div>
+                <span className="font-mono-num text-[11px] uppercase tracking-wider text-slate-400 group-hover:text-white">
+                  Open {card.to} →
+                </span>
+              </Link>
+            );
+          })}
+        </div>
       </div>
     </div>
   );
@@ -92,7 +194,7 @@ export function App() {
       <ToastProvider>
         <VenueProvider>
           <Routes>
-            <Route path="/" element={<Navigate to="/admin" replace />} />
+            <Route path="/" element={<LandingHubPage />} />
 
             <Route path="/admin" element={<AdminGate />}>
               <Route index element={<ControlRoomPage />} />
@@ -107,61 +209,12 @@ export function App() {
 
             <Route path="/kiosk" element={<KioskPage />} />
 
-            {/* Task 10 display & public routes */}
-            <Route
-              path="/tv/board/:slug"
-              element={
-                <PlaceholderRoute
-                  title="TV Leaderboard Display"
-                  subtitle="Dedicated full-screen TV board view coming in Task 10."
-                />
-              }
-            />
-            <Route
-              path="/tv/live"
-              element={
-                <PlaceholderRoute
-                  title="Live Pit Wall TV"
-                  subtitle="Full-screen live track map and timing tower coming in Task 10."
-                />
-              }
-            />
-            <Route
-              path="/rig/:rigId"
-              element={
-                <PlaceholderRoute
-                  title="Rig Cockpit Display"
-                  subtitle="Idle attract screen and in-rig status display coming in Task 10."
-                />
-              }
-            />
-            <Route
-              path="/register/:slug"
-              element={
-                <PlaceholderRoute
-                  title="Driver QR Registration"
-                  subtitle="Public mobile check-in and waiver form coming in Task 10."
-                />
-              }
-            />
-            <Route
-              path="/drivers/:id"
-              element={
-                <PlaceholderRoute
-                  title="Public Driver Profile"
-                  subtitle="Zero-PII driver stats and passport card coming in Task 10."
-                />
-              }
-            />
-            <Route
-              path="/leaderboards"
-              element={
-                <PlaceholderRoute
-                  title="Public Leaderboards"
-                  subtitle="Public web leaderboard directory coming in Task 10."
-                />
-              }
-            />
+            <Route path="/tv/board/:slug" element={<LeaderboardTvPage />} />
+            <Route path="/tv/live" element={<LiveTrackTvPage />} />
+            <Route path="/rig/:rigId" element={<RigLauncherPage />} />
+            <Route path="/register/:slug" element={<RegisterPage />} />
+            <Route path="/drivers/:id" element={<DriverProfilePage />} />
+            <Route path="/leaderboards" element={<PublicLeaderboardsPage />} />
           </Routes>
         </VenueProvider>
       </ToastProvider>

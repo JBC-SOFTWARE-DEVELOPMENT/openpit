@@ -426,3 +426,104 @@ export interface OutboxItem {
   lastError: string | null;
   createdAt: string;
 }
+
+export interface LeaderboardQueryEntry {
+  rank: number;
+  driverPublicId: string;
+  displayName: string;
+  driverHandle: string;
+  passportId: string | null;
+  organizationName: string | null;
+  isGlobal: boolean;
+  venueSlug: string | null;
+  venueName: string | null;
+  sim: SimId;
+  trackSlug: string;
+  carSlug: string;
+  carClass: string | null;
+  lapTimeMs: number | null;
+  gapMs: number | null;
+  sectorTimesMs: number[];
+  score: number | null;
+  maxCombo: number | null;
+  topSpeedKmh: number | null;
+  verifiedContent: boolean;
+  fixedSetup: boolean;
+  recordedAt: string;
+}
+
+export interface PublicLeaderboardResponse {
+  leaderboard: LeaderboardRecord;
+  entries: LeaderboardQueryEntry[];
+  totalEntries: number;
+  generatedAt: string;
+}
+
+export interface PublicDriverProfile {
+  publicId: string;
+  displayName: string;
+  handle: string;
+  passportId: string | null;
+  organizationName: string | null;
+}
+
+export interface SignupFormFieldSpec {
+  name: string;
+  label: string;
+  type?: "text" | "number" | "select" | "checkbox" | "textarea";
+  required?: boolean;
+  placeholder?: string;
+  options?: string[];
+}
+
+export interface PublicSignupForm {
+  id: string;
+  slug: string;
+  title: string;
+  intro: string | null;
+  imageUrl: string | null;
+  waiverText: string;
+  waiverVersion: string;
+  fields: SignupFormFieldSpec[];
+  sponsorName: string | null;
+  active: boolean;
+}
+
+export interface PublicFormSubmitResponse {
+  submissionId: string;
+  waiverVersion: string;
+  sponsorOptIn: boolean;
+  submittedAt: string;
+  driver: PublicDriverProfile;
+}
+
+export interface PublicGroupSummary {
+  id: string;
+  title: string | null;
+  mode: SessionMode;
+  status: SessionStatus;
+  sim: SimId;
+  trackSlug: string;
+  carSlug: string;
+  durationMinutes: number;
+  remoteSeats: number;
+  joinUri: string | null;
+  createdAt: string;
+}
+
+export interface RigPolicyResponse {
+  rigId: string;
+  launcherPolicy: RigLauncherPolicy;
+  override: RigLauncherPolicy | null;
+  venueDefault: RigLauncherPolicy;
+}
+
+export type RigInputNavAction =
+  | "up"
+  | "down"
+  | "left"
+  | "right"
+  | "confirm"
+  | "back"
+  | "menu";
+

@@ -3,7 +3,9 @@
  * SPDX-License-Identifier: MIT
  */
 import { existsSync } from "node:fs";
+import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 import Fastify, { type FastifyInstance } from "fastify";
 import cookie from "@fastify/cookie";
 import cors from "@fastify/cors";
@@ -65,6 +67,10 @@ import { DiscordNotifier, WebhookDispatcher } from "./services/webhooks.js";
 import type { VenueServerHooks, VenueServerRepos } from "./types.js";
 import { WsHub } from "./ws/hub.js";
 
+const DEFAULT_WEB_DIST_PATH = fileURLToPath(new URL("../../web/dist", import.meta.url));
+const STATIC_ASSET_EXT_RE =
+  /\.(?:js|mjs|cjs|css|map|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|eot|otf|json|wasm|txt|xml|mp4|webm|mp3)$/i;
+
 export interface CreateVenueServerOptions {
   dbPath?: string;
   logger?: boolean;
@@ -72,6 +78,7 @@ export interface CreateVenueServerOptions {
   secureCookies?: boolean;
   corsOrigins?: boolean | string[];
   staticDir?: string;
+  webDistPath?: string;
   autoStartTimeoutMs?: number;
   autoStartTickIntervalMs?: number;
   telemetryFlushMs?: number;
@@ -178,12 +185,46 @@ export async function createVenueServer(
   });
   await app.register(websocket);
 
-  if (options.staticDir && existsSync(options.staticDir)) {
+  const candidateStaticRoot = options.webDistPath ?? options.staticDir;
+  const staticRoot =
+    candidateStaticRoot !== undefined
+      ? candidateStaticRoot
+      : existsSync(DEFAULT_WEB_DIST_PATH)
+        ? DEFAULT_WEB_DIST_PATH
+        : undefined;
+  const hasStaticRoot = Boolean(staticRoot && existsSync(staticRoot));
+  const hasStaticSpa = Boolean(staticRoot && hasStaticRoot && existsSync(join(staticRoot, "index.html")));
+
+  if (hasStaticRoot && staticRoot) {
     await app.register(fastifyStatic, {
-      root: options.staticDir,
+      root: staticRoot,
       prefix: "/",
+      wildcard: false,
     });
   }
+
+  app.setNotFoundHandler((request, reply) => {
+    const urlPath = (request.url ?? "/").split("?")[0] ?? "/";
+    const isReservedPrefix =
+      urlPath === "/api" ||
+      urlPath.startsWith("/api/") ||
+      urlPath === "/ws" ||
+      urlPath.startsWith("/ws/") ||
+      urlPath === "/mcp" ||
+      urlPath.startsWith("/mcp/");
+    const isStaticAssetRequest =
+      urlPath.startsWith("/assets/") || STATIC_ASSET_EXT_RE.test(urlPath);
+    const isBrowserNav = request.method === "GET" || request.method === "HEAD";
+
+    if (hasStaticSpa && isBrowserNav && !isReservedPrefix && !isStaticAssetRequest) {
+      return reply.code(200).type("text/html; charset=utf-8").sendFile("index.html");
+    }
+
+    return reply.code(404).send({
+      error: `Route ${request.method}:${request.url} not found`,
+      code: "NOT_FOUND",
+    });
+  });
 
   registerAuthPlugin(app, repos, now);
 

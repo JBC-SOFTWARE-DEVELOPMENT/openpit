@@ -10,10 +10,29 @@ import type {
   OpenTrackGuest,
   Rig,
   TelemetryFrame,
+  TrafficScoreEvent,
 } from "@openpit/protocol";
-import type { AdminRig, AiApprovalItem } from "./types.js";
+import type { AdminRig, AiApprovalItem, RigInputNavAction } from "./types.js";
 
 export type LiveChannel = "all" | "rigs" | "telemetry" | "boards" | "open_track" | "ai";
+
+const INPUT_NAV_ACTIONS = new Set<RigInputNavAction>([
+  "up",
+  "down",
+  "left",
+  "right",
+  "confirm",
+  "back",
+  "menu",
+]);
+
+export interface RigInputNavEvent {
+  rigId: string;
+  action: RigInputNavAction;
+  source?: string;
+  timestampMs: number;
+  seq: number;
+}
 
 export interface UseVenueStreamOptions {
   channel?: LiveChannel;
@@ -21,31 +40,40 @@ export interface UseVenueStreamOptions {
   zone?: string;
   token?: string | null;
   enabled?: boolean;
+  onInputNav?: (event: RigInputNavEvent) => void;
 }
 
 export interface VenueStreamState {
   connected: boolean;
   telemetryByRig: Record<string, TelemetryFrame>;
+  trafficByRig: Record<string, TrafficScoreEvent>;
   latestRigs: Record<string, Rig>;
   latestApprovals: AiApprovalItem[];
   approvalRevision: number;
   recentLaps: Lap[];
   recentIncidents: IncidentEvent[];
   openTrackQueues: Record<string, OpenTrackGuest[]>;
+  lastInputNav: RigInputNavEvent | null;
   lastLeaderboardInvalidationAt: number;
   lastEventAt: number;
 }
 
 export function mergeRigUpdate(existing: AdminRig, incoming: Rig): AdminRig {
+  const incomingAdmin = incoming as Partial<AdminRig>;
+  const sessionCleared =
+    incoming.activeSessionId === null || incoming.activeSessionId === undefined;
+  const sessionChanged = sessionCleared || incoming.activeSessionId !== existing.activeSessionId;
+
   const merged: AdminRig = { ...existing, ...incoming };
-  if (incoming.activeSessionId === null || incoming.activeSessionId === undefined) {
-    merged.activeDriverId = null;
-    merged.activeDriverPublicId = null;
-    merged.clockEndsAt = null;
-    merged.clockStartedAt = null;
-    merged.clockWaitingSince = null;
-    merged.pausedAt = null;
-    merged.remainingMsOnPause = null;
+  if (sessionChanged) {
+    merged.activeDriverId = incomingAdmin.activeDriverId ?? null;
+    merged.activePresetId = incomingAdmin.activePresetId ?? null;
+    merged.activeDriverPublicId = incoming.activeDriverPublicId ?? null;
+    merged.clockEndsAt = incomingAdmin.clockEndsAt ?? null;
+    merged.clockStartedAt = incomingAdmin.clockStartedAt ?? null;
+    merged.clockWaitingSince = incomingAdmin.clockWaitingSince ?? null;
+    merged.pausedAt = incomingAdmin.pausedAt ?? null;
+    merged.remainingMsOnPause = incomingAdmin.remainingMsOnPause ?? null;
   }
   return merged;
 }
@@ -61,20 +89,25 @@ function buildWsUrl(options: UseVenueStreamOptions): string {
 }
 
 export function useVenueStream(options: UseVenueStreamOptions = {}): VenueStreamState {
-  const { channel = "all", sessionId, zone, token, enabled = true } = options;
+  const { channel = "all", sessionId, zone, token, enabled = true, onInputNav } = options;
   const [connected, setConnected] = useState(false);
   const [telemetryByRig, setTelemetryByRig] = useState<Record<string, TelemetryFrame>>({});
+  const [trafficByRig, setTrafficByRig] = useState<Record<string, TrafficScoreEvent>>({});
   const [latestRigs, setLatestRigs] = useState<Record<string, Rig>>({});
   const [latestApprovals, setLatestApprovals] = useState<AiApprovalItem[]>([]);
   const [approvalRevision, setApprovalRevision] = useState(0);
   const [recentLaps, setRecentLaps] = useState<Lap[]>([]);
   const [recentIncidents, setRecentIncidents] = useState<IncidentEvent[]>([]);
   const [openTrackQueues, setOpenTrackQueues] = useState<Record<string, OpenTrackGuest[]>>({});
+  const [lastInputNav, setLastInputNav] = useState<RigInputNavEvent | null>(null);
   const [lastLeaderboardInvalidationAt, setLastLeaderboardInvalidationAt] = useState(0);
   const [lastEventAt, setLastEventAt] = useState(0);
 
   const retryRef = useRef(0);
   const timerRef = useRef<number | null>(null);
+  const navSeqRef = useRef(0);
+  const onInputNavRef = useRef(onInputNav);
+  onInputNavRef.current = onInputNav;
 
   useEffect(() => {
     retryRef.current = 0;
@@ -130,14 +163,44 @@ export function useVenueStream(options: UseVenueStreamOptions = {}): VenueStream
 
       socket.onmessage = (event) => {
         if (disposed) return;
-        let msg: LiveBroadcastMessage;
+        let raw: unknown;
         try {
-          msg = JSON.parse(String(event.data)) as LiveBroadcastMessage;
+          raw = JSON.parse(String(event.data));
         } catch {
           return;
         }
+        if (!raw || typeof raw !== "object") return;
         setLastEventAt(Date.now());
 
+        const candidate = raw as {
+          type?: unknown;
+          rigId?: unknown;
+          action?: unknown;
+          source?: unknown;
+          timestampMs?: unknown;
+        };
+        if (candidate.type === "rig.input_nav") {
+          if (
+            typeof candidate.rigId === "string" &&
+            typeof candidate.action === "string" &&
+            INPUT_NAV_ACTIONS.has(candidate.action as RigInputNavAction)
+          ) {
+            navSeqRef.current += 1;
+            const navEvent: RigInputNavEvent = {
+              rigId: candidate.rigId,
+              action: candidate.action as RigInputNavAction,
+              source: typeof candidate.source === "string" ? candidate.source : undefined,
+              timestampMs:
+                typeof candidate.timestampMs === "number" ? candidate.timestampMs : Date.now(),
+              seq: navSeqRef.current,
+            };
+            setLastInputNav(navEvent);
+            onInputNavRef.current?.(navEvent);
+          }
+          return;
+        }
+
+        const msg = raw as LiveBroadcastMessage;
         switch (msg.type) {
           case "rig.updated":
             setLatestRigs((prev) => ({ ...prev, [msg.rig.id]: msg.rig }));
@@ -150,6 +213,9 @@ export function useVenueStream(options: UseVenueStreamOptions = {}): VenueStream
               }
               return next;
             });
+            break;
+          case "traffic.updated":
+            setTrafficByRig((prev) => ({ ...prev, [msg.event.rigId]: msg.event }));
             break;
           case "lap.completed":
             setRecentLaps((prev) => [msg.lap, ...prev].slice(0, 50));
@@ -190,12 +256,14 @@ export function useVenueStream(options: UseVenueStreamOptions = {}): VenueStream
   return {
     connected,
     telemetryByRig,
+    trafficByRig,
     latestRigs,
     latestApprovals,
     approvalRevision,
     recentLaps,
     recentIncidents,
     openTrackQueues,
+    lastInputNav,
     lastLeaderboardInvalidationAt,
     lastEventAt,
   };
