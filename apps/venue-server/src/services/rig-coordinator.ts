@@ -48,6 +48,7 @@ export interface RigCoordinatorDeps {
   telemetryFlushMs?: number;
   now?: () => number;
   hooks?: VenueServerHooks;
+  onLapRecorded?: (lap: LapRecord) => void;
 }
 
 export interface LaunchSessionRigAssignment {
@@ -64,6 +65,7 @@ export interface LaunchSessionInput {
   trackSlug: string;
   carSlug: string;
   durationMinutes: number;
+  durationMsOverride?: number;
   presetId?: string | null;
   title?: string | null;
   zone?: string;
@@ -109,6 +111,7 @@ export class RigCoordinator {
   private readonly telemetryFlushMs: number;
   private readonly now: () => number;
   private readonly hooks: VenueServerHooks;
+  private readonly onLapRecorded?: (lap: LapRecord) => void;
 
   private readonly runtimeMeta = new Map<string, RigRuntimeMeta>();
   private readonly activeSessionSource = new Map<string, "staff" | "walkup" | "demo">();
@@ -123,6 +126,7 @@ export class RigCoordinator {
     this.telemetryFlushMs = Math.max(10, deps.telemetryFlushMs ?? DEFAULT_TELEMETRY_FLUSH_MS);
     this.now = deps.now ?? Date.now;
     this.hooks = deps.hooks ?? {};
+    this.onLapRecorded = deps.onLapRecorded;
   }
 
   private nowIso(): string {
@@ -418,9 +422,13 @@ export class RigCoordinator {
     const autoStartDeadlineAt = startClockWhenReady
       ? new Date(nowMs + this.autoStartTimeoutMs).toISOString()
       : null;
+    const durationMs =
+      input.durationMsOverride !== undefined && input.durationMsOverride > 0
+        ? Math.trunc(input.durationMsOverride)
+        : effectiveDurationMinutes * 60_000;
     const clockEndsAt = startClockWhenReady
       ? null
-      : new Date(nowMs + effectiveDurationMinutes * 60_000).toISOString();
+      : new Date(nowMs + durationMs).toISOString();
 
     const session = this.repos.sessions.createSession({
       id: input.id,
@@ -449,6 +457,9 @@ export class RigCoordinator {
 
     const updatedRigs: RigRecord[] = [];
     for (const target of targetRigs) {
+      const assignedDriver = target.driverId
+        ? this.repos.drivers.getDriverById(target.driverId)
+        : null;
       this.repos.sessions.assignRig({
         sessionId: session.id,
         rigId: target.rig.id,
@@ -468,6 +479,7 @@ export class RigCoordinator {
           carSlug: target.carSlug,
           livesTotal: lives,
           livesRemaining: lives,
+          isEventGuest: Boolean(assignedDriver?.isEventGuest),
           startedAt: nowIso,
         });
       }
@@ -997,6 +1009,7 @@ export class RigCoordinator {
     verifiedContent?: boolean;
     fixedSetup?: boolean;
     assistsUsed?: string[];
+    isEventGuest?: boolean;
     recordedAt?: string;
   }): LapRecord {
     const existing = input.id ? this.repos.laps.getLapById(input.id) : null;
@@ -1005,10 +1018,11 @@ export class RigCoordinator {
       return existing;
     }
 
-    const validDriverId =
-      input.driverId && this.repos.drivers.getDriverById(input.driverId)
-        ? input.driverId
-        : null;
+    const driver = input.driverId
+      ? this.repos.drivers.getDriverById(input.driverId)
+      : null;
+    const validDriverId = driver ? driver.id : null;
+    const isEventGuest = Boolean(input.isEventGuest || driver?.isEventGuest);
 
     const record = this.repos.laps.createLap({
       id: input.id,
@@ -1027,16 +1041,11 @@ export class RigCoordinator {
       verifiedContent: input.verifiedContent ?? false,
       fixedSetup: input.fixedSetup ?? false,
       assistsUsed: input.assistsUsed ?? [],
+      isEventGuest,
       recordedAt: input.recordedAt ?? this.nowIso(),
     });
 
-    let publicDriver: PublicDriver | null = null;
-    if (record.driverId) {
-      const driver = this.repos.drivers.getDriverById(record.driverId);
-      if (driver) {
-        publicDriver = toPublicDriver(driver);
-      }
-    }
+    const publicDriver: PublicDriver | null = driver ? toPublicDriver(driver) : null;
 
     const lapDto: Lap = {
       id: record.id,
@@ -1074,7 +1083,15 @@ export class RigCoordinator {
       },
     );
 
-    if (this.hooks.onLapCompleted) {
+    if (this.onLapRecorded) {
+      try {
+        this.onLapRecorded(record);
+      } catch {
+        // Keep ingestion loop resilient to observer errors.
+      }
+    }
+
+    if (!record.isEventGuest && this.hooks.onLapCompleted) {
       void Promise.resolve(this.hooks.onLapCompleted(record)).catch(() => {
         // Keep ingestion loop resilient to hook errors.
       });

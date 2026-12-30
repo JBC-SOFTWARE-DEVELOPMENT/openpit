@@ -28,11 +28,26 @@ import {
 import { registerAuthPlugin } from "./auth/plugin.js";
 import { AppError } from "./errors.js";
 import { registerAuthRoutes } from "./routes/auth.js";
+import { registerChallengeRoutes } from "./routes/challenges.js";
+import { registerDriverRoutes } from "./routes/drivers.js";
+import { registerGroupRoutes } from "./routes/groups.js";
 import { registerHealthRoutes } from "./routes/health.js";
+import { registerLapRoutes } from "./routes/laps.js";
+import { registerLeaderboardRoutes } from "./routes/leaderboards.js";
+import { registerLeagueRoutes } from "./routes/leagues.js";
+import { registerOpenTrackRoutes } from "./routes/open-track.js";
 import { registerPresetRoutes } from "./routes/presets.js";
 import { registerRigRoutes } from "./routes/rigs.js";
 import { registerSessionRoutes } from "./routes/sessions.js";
 import { registerSimulatorRoutes } from "./routes/simulator.js";
+import { registerVenueRoutes, type RegisteredRouteMeta } from "./routes/venue.js";
+import {
+  ChallengeService,
+  GroupSessionService,
+  LeagueService,
+} from "./services/competitions.js";
+import { broadcastLeaderboardInvalidation } from "./services/leaderboard-events.js";
+import { OpenTrackService } from "./services/open-track.js";
 import { RigCoordinator } from "./services/rig-coordinator.js";
 import {
   ServerSupervisor,
@@ -65,6 +80,10 @@ export interface VenueServerInstance {
   coordinator: RigCoordinator;
   supervisor: ServerSupervisor;
   simulator: SimulatorManager;
+  openTrack: OpenTrackService;
+  groups: GroupSessionService;
+  challenges: ChallengeService;
+  leagues: LeagueService;
   hooks: VenueServerHooks;
   close: () => Promise<void>;
 }
@@ -97,6 +116,19 @@ export async function createVenueServer(
   const app = Fastify({
     logger: options.logger ?? false,
     trustProxy: options.trustProxy ?? false,
+  });
+
+  const registeredRoutes: RegisteredRouteMeta[] = [];
+  app.addHook("onRoute", (routeOptions) => {
+    const methods = Array.isArray(routeOptions.method)
+      ? routeOptions.method
+      : [routeOptions.method];
+    for (const method of methods) {
+      registeredRoutes.push({
+        method: String(method),
+        url: routeOptions.url,
+      });
+    }
   });
 
   app.setErrorHandler((err, _request, reply) => {
@@ -144,6 +176,8 @@ export async function createVenueServer(
   registerAuthPlugin(app, repos, now);
 
   const wsHub = new WsHub(repos, now);
+  let openTrack!: OpenTrackService;
+
   const coordinator = new RigCoordinator({
     repos,
     wsHub,
@@ -151,6 +185,14 @@ export async function createVenueServer(
     telemetryFlushMs: options.telemetryFlushMs,
     now,
     hooks,
+    onLapRecorded: (lap) => {
+      openTrack.handleLapCompleted(lap);
+      broadcastLeaderboardInvalidation(wsHub, repos.leaderboards, {
+        sim: lap.sim,
+        trackSlug: lap.trackSlug,
+        carSlug: lap.carSlug,
+      });
+    },
   });
   const supervisor = new ServerSupervisor(options.supervisorOptions);
   const simulator = new SimulatorManager({
@@ -158,6 +200,39 @@ export async function createVenueServer(
     coordinator,
     wsHub,
     hooks,
+    onTrafficRecorded: (event) => {
+      openTrack.handleTrafficEvent(event);
+      const run = repos.traffic.listRuns({ sessionId: event.sessionId, rigId: event.rigId })[0];
+      broadcastLeaderboardInvalidation(wsHub, repos.leaderboards, {
+        sim: run?.sim,
+        trackSlug: run?.trackSlug,
+        carSlug: run?.carSlug,
+      });
+    },
+    now,
+  });
+
+  openTrack = new OpenTrackService({
+    db,
+    repos,
+    coordinator,
+    wsHub,
+    now,
+  });
+  const groups = new GroupSessionService({
+    repos,
+    coordinator,
+    supervisor,
+    wsHub,
+    now,
+  });
+  const challenges = new ChallengeService({
+    repos,
+    coordinator,
+    now,
+  });
+  const leagues = new LeagueService({
+    repos,
     now,
   });
 
@@ -176,13 +251,23 @@ export async function createVenueServer(
   registerPresetRoutes(app, { rigs: repos.rigs, now });
   registerSessionRoutes(app, { repos, coordinator, supervisor });
   registerSimulatorRoutes(app, { simulator });
+  registerOpenTrackRoutes(app, { openTrack });
+  registerGroupRoutes(app, { groups, coordinator });
+  registerChallengeRoutes(app, { challenges, coordinator });
+  registerLeagueRoutes(app, { leagues });
+  registerLapRoutes(app, { repos, openTrack, wsHub, hooks });
+  registerLeaderboardRoutes(app, { repos, wsHub, now });
+  registerDriverRoutes(app, { repos, now });
+  registerVenueRoutes(app, { db, repos, coordinator, registeredRoutes });
 
   const autoStartIntervalMs = options.autoStartTickIntervalMs ?? 0;
   let tickTimer: ReturnType<typeof setInterval> | null = null;
   if (autoStartIntervalMs > 0) {
     tickTimer = setInterval(() => {
       try {
-        coordinator.tickAutoStart(now());
+        const currentMs = now();
+        coordinator.tickAutoStart(currentMs);
+        challenges.tickSchedule(currentMs);
       } catch {
         // Keep background tick resilient.
       }
@@ -213,6 +298,10 @@ export async function createVenueServer(
     coordinator,
     supervisor,
     simulator,
+    openTrack,
+    groups,
+    challenges,
+    leagues,
     hooks,
     close,
   };

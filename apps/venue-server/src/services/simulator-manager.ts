@@ -48,6 +48,7 @@ export interface SimulatorManagerDeps {
   coordinator: RigCoordinator;
   wsHub: WsHub;
   hooks?: VenueServerHooks;
+  onTrafficRecorded?: (event: import("@openpit/protocol").TrafficScoreEvent) => void;
   now?: () => number;
 }
 
@@ -56,6 +57,7 @@ export class SimulatorManager {
   private readonly coordinator: RigCoordinator;
   private readonly wsHub: WsHub;
   private readonly hooks: VenueServerHooks;
+  private readonly onTrafficRecorded?: (event: import("@openpit/protocol").TrafficScoreEvent) => void;
   private readonly now: () => number;
 
   private sim: LiveVenueSimulator | null = null;
@@ -72,6 +74,7 @@ export class SimulatorManager {
     this.coordinator = deps.coordinator;
     this.wsHub = deps.wsHub;
     this.hooks = deps.hooks ?? {};
+    this.onTrafficRecorded = deps.onTrafficRecorded;
     this.now = deps.now ?? Date.now;
   }
 
@@ -229,7 +232,16 @@ export class SimulatorManager {
           { sessionId: event.sessionId, zone: this.coordinator.getRigZone(event.rigId) },
         );
 
-        if (this.hooks.onTrafficEvent) {
+        if (this.onTrafficRecorded) {
+          try {
+            this.onTrafficRecorded(event);
+          } catch {
+            // keep simulation resilient
+          }
+        }
+
+        const trafficRun = runId ? this.repos.traffic.getRunById(runId) : null;
+        if (!trafficRun?.isEventGuest && this.hooks.onTrafficEvent) {
           void Promise.resolve(this.hooks.onTrafficEvent(event)).catch(() => {
             // keep simulation resilient
           });

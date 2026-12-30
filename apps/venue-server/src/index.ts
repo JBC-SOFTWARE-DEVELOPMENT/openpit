@@ -42,6 +42,27 @@ export {
   type StartSimulatorOptions,
   type SimulatorStatus,
 } from "./services/simulator-manager.js";
+export {
+  OpenTrackService,
+  parseGuestCsv,
+  type CreateOpenTrackEventServiceInput,
+  type OpenTrackPublicGuest,
+  type OpenTrackPublicView,
+} from "./services/open-track.js";
+export {
+  GroupSessionService,
+  ChallengeService,
+  LeagueService,
+  LEAGUE_ROUND_STAGES,
+  type HostGroupInput,
+  type CreateChallengeServiceInput,
+  type PublicLeagueStandingRow,
+} from "./services/competitions.js";
+export {
+  broadcastLeaderboardInvalidation,
+  clampPagination,
+  slugify,
+} from "./services/leaderboard-events.js";
 export type { VenueServerHooks, VenueServerRepos } from "./types.js";
 
 async function main(): Promise<void> {
