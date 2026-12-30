@@ -305,6 +305,12 @@ importers:
         specifier: workspace:*
         version: link:../protocol
 
+  packages/extensions:
+    dependencies:
+      '@openpit/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+
   packages/protocol:
     dependencies:
       zod:
