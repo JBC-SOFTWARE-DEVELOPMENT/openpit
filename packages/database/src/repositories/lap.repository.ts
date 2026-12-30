@@ -431,6 +431,7 @@ export class LapRepository {
       eventId,
       version: Number(row.version),
       venueSlug,
+      lapId: String(row.id),
       driverPublicId: pub.publicId,
       passportId: pub.passportId ?? null,
       driverHandle: pub.handle,

@@ -549,6 +549,7 @@ describe("@openpit/protocol zero-PII enforcement", () => {
       eventId: "evt-1",
       version: 1,
       venueSlug: "miami-hq",
+      lapId: "lap-1",
       driverPublicId: "pub-1",
       passportId: "pp-1",
       driverHandle: "sam_d",
@@ -565,6 +566,12 @@ describe("@openpit/protocol zero-PII enforcement", () => {
       recordedAt: nowIso,
     };
     expect(HubLapSubmissionSchema.safeParse(validSubmission).success).toBe(true);
+
+    const { lapId: _omittedLapId, ...submissionWithoutLapId } = validSubmission;
+    expect(HubLapSubmissionSchema.safeParse(submissionWithoutLapId).success).toBe(false);
+    expect(HubLapSubmissionSchema.safeParse({ ...validSubmission, lapId: "" }).success).toBe(
+      false,
+    );
 
     for (const [k, v] of [
       ["email", "a@b.com"],
@@ -602,17 +609,40 @@ describe("@openpit/protocol zero-PII enforcement", () => {
       ).toBe(false);
     }
 
-    HubOutboxEventSchema.parse({
+    const outboxBase = {
       id: "out-1",
       peerId: "peer-1",
-      eventType: "lap.upsert",
       eventId: "evt-1",
-      payload: validSubmission,
-      status: "pending",
+      status: "pending" as const,
       nextAttemptAt: nowIso,
       createdAt: nowIso,
       updatedAt: nowIso,
+    };
+    HubOutboxEventSchema.parse({
+      ...outboxBase,
+      eventType: "lap.upsert",
+      payload: validSubmission,
     });
+    HubOutboxEventSchema.parse({
+      ...outboxBase,
+      eventId: "evt-2",
+      eventType: "lap.retract",
+      payload: validRetraction,
+    });
+    expect(
+      HubOutboxEventSchema.safeParse({
+        ...outboxBase,
+        eventType: "lap.upsert",
+        payload: validRetraction,
+      }).success,
+    ).toBe(false);
+    expect(
+      HubOutboxEventSchema.safeParse({
+        ...outboxBase,
+        eventType: "lap.retract",
+        payload: validSubmission,
+      }).success,
+    ).toBe(false);
 
     HubVenueRegistrationSchema.parse({
       venueSlug: "miami-hq",

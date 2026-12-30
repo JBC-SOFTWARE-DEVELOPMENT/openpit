@@ -6,6 +6,7 @@ export const HubLapSubmissionSchema = z
     eventId: z.string().min(1),
     version: z.number().int().positive(),
     venueSlug: z.string().min(1),
+    lapId: z.string().min(1),
     driverPublicId: z.string().min(1),
     passportId: z.string().min(1).nullable().optional(),
     driverHandle: z.string().min(1),
@@ -36,19 +37,30 @@ export const HubLapRetractionSchema = z
   .strict();
 export type HubLapRetraction = z.infer<typeof HubLapRetractionSchema>;
 
-export const HubOutboxEventSchema = z.object({
+const HubOutboxEventBase = {
   id: z.string().min(1),
   peerId: z.string().min(1),
-  eventType: z.enum(["lap.upsert", "lap.retract"]),
   eventId: z.string().min(1),
-  payload: z.union([HubLapSubmissionSchema, HubLapRetractionSchema]),
   status: z.enum(["pending", "in_flight", "delivered", "failed"]),
   attempts: z.number().int().nonnegative().default(0),
   nextAttemptAt: z.string(),
   lastError: z.string().nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
-});
+};
+
+export const HubOutboxEventSchema = z.discriminatedUnion("eventType", [
+  z.object({
+    ...HubOutboxEventBase,
+    eventType: z.literal("lap.upsert"),
+    payload: HubLapSubmissionSchema,
+  }),
+  z.object({
+    ...HubOutboxEventBase,
+    eventType: z.literal("lap.retract"),
+    payload: HubLapRetractionSchema,
+  }),
+]);
 export type HubOutboxEvent = z.infer<typeof HubOutboxEventSchema>;
 
 export const HubVenueRegistrationSchema = z.object({

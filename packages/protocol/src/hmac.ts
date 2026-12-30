@@ -10,6 +10,12 @@ export function signFederationPayload(
   timestampSec: number,
   body: string,
 ): string {
+  if (!secret) {
+    throw new Error("Federation HMAC secret must be non-empty");
+  }
+  if (!Number.isInteger(timestampSec) || timestampSec < 0) {
+    throw new RangeError("Federation HMAC timestampSec must be a non-negative integer");
+  }
   return createHmac("sha256", secret)
     .update(`${timestampSec}.${body}`)
     .digest("hex");
@@ -31,7 +37,8 @@ export function verifyFederationPayload(
     return false;
   }
   if (
-    !Number.isFinite(timestampSec) ||
+    !Number.isInteger(timestampSec) ||
+    timestampSec < 0 ||
     !Number.isFinite(maxSkewSec) ||
     maxSkewSec < 0 ||
     !Number.isFinite(nowSec)

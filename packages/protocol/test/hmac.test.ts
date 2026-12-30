@@ -49,4 +49,13 @@ describe("@openpit/protocol/hmac", () => {
     expect(verifyFederationPayload("", nowSec, sig, body, 300, nowSec)).toBe(false);
     expect(verifyFederationPayload(secret, Number.NaN, sig, body, 300, nowSec)).toBe(false);
   });
+
+  it("rejects non-integer and negative timestamps in verify and sign helpers", () => {
+    for (const badTs of [100.1, -5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const forgedSig = createHmac("sha256", secret).update(`${badTs}.${body}`).digest("hex");
+      expect(verifyFederationPayload(secret, badTs, forgedSig, body, 300, badTs)).toBe(false);
+      expect(() => signFederationPayload(secret, badTs, body)).toThrow();
+    }
+    expect(() => signFederationPayload("", nowSec, body)).toThrow();
+  });
 });
