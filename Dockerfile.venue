@@ -1,0 +1,74 @@
+# Copyright (c) 2026 JBC Software Development LLC & OpenPit Contributors
+# SPDX-License-Identifier: MIT
+
+FROM node:22-slim AS base
+ENV PNPM_HOME="/pnpm"
+ENV PATH="$PNPM_HOME:$PATH"
+RUN corepack enable && corepack prepare pnpm@12.21.0 --activate
+WORKDIR /app
+
+FROM base AS deps
+COPY package.json pnpm-workspace.yaml pnpm-lock.yaml tsconfig.base.json ./
+COPY packages/protocol/package.json ./packages/protocol/package.json
+COPY packages/database/package.json ./packages/database/package.json
+COPY packages/sim-adapters/package.json ./packages/sim-adapters/package.json
+COPY packages/extensions/package.json ./packages/extensions/package.json
+COPY apps/venue-server/package.json ./apps/venue-server/package.json
+COPY apps/hub/package.json ./apps/hub/package.json
+COPY apps/web/package.json ./apps/web/package.json
+RUN pnpm install --frozen-lockfile
+
+FROM deps AS build
+COPY packages/protocol/tsconfig.json ./packages/protocol/tsconfig.json
+COPY packages/protocol/src ./packages/protocol/src
+COPY packages/database/tsconfig.json ./packages/database/tsconfig.json
+COPY packages/database/src ./packages/database/src
+COPY packages/sim-adapters/tsconfig.json ./packages/sim-adapters/tsconfig.json
+COPY packages/sim-adapters/src ./packages/sim-adapters/src
+COPY apps/web/index.html apps/web/vite.config.ts apps/web/tsconfig.json ./apps/web/
+COPY apps/web/src ./apps/web/src
+COPY apps/venue-server/tsconfig.json ./apps/venue-server/tsconfig.json
+COPY apps/venue-server/src ./apps/venue-server/src
+RUN pnpm --filter @openpit/protocol build \
+  && pnpm --filter @openpit/database build \
+  && pnpm --filter @openpit/sim-adapters build \
+  && pnpm --filter @openpit/web build \
+  && pnpm --filter @openpit/venue-server build
+
+FROM base AS prod-deps
+COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
+COPY packages/protocol/package.json ./packages/protocol/package.json
+COPY packages/database/package.json ./packages/database/package.json
+COPY packages/sim-adapters/package.json ./packages/sim-adapters/package.json
+COPY packages/extensions/package.json ./packages/extensions/package.json
+COPY apps/venue-server/package.json ./apps/venue-server/package.json
+COPY apps/hub/package.json ./apps/hub/package.json
+COPY apps/web/package.json ./apps/web/package.json
+RUN pnpm install --prod --frozen-lockfile --filter @openpit/venue-server...
+
+FROM node:22-slim AS runtime
+ENV NODE_ENV=production \
+  OPENPIT_HOST=0.0.0.0 \
+  OPENPIT_PORT=4100 \
+  OPENPIT_DB_PATH=/data/openpit-venue.sqlite \
+  OPENPIT_STATIC_DIR=/app/apps/web/dist
+
+WORKDIR /app
+RUN mkdir -p /data && chown -R node:node /data /app
+
+COPY --from=prod-deps --chown=node:node /app /app
+COPY --from=build --chown=node:node /app/packages/protocol/dist ./packages/protocol/dist
+COPY --from=build --chown=node:node /app/packages/database/dist ./packages/database/dist
+COPY --from=build --chown=node:node /app/packages/sim-adapters/dist ./packages/sim-adapters/dist
+COPY --from=build --chown=node:node /app/apps/web/dist ./apps/web/dist
+COPY --from=build --chown=node:node /app/apps/venue-server/dist ./apps/venue-server/dist
+
+USER node
+VOLUME ["/data"]
+EXPOSE 4100
+EXPOSE 9996/udp
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:'+(process.env.OPENPIT_PORT||'4100')+'/api/v1/health').then((r)=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"
+
+CMD ["node", "apps/venue-server/dist/index.js"]

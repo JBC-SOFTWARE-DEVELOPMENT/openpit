@@ -1,0 +1,46 @@
+# Copyright (c) 2026 JBC Software Development LLC & OpenPit Contributors
+# SPDX-License-Identifier: MIT
+
+services:
+  venue:
+    build:
+      context: .
+      dockerfile: Dockerfile.venue
+    restart: unless-stopped
+    ports:
+      - "${OPENPIT_PORT:-4100}:4100"
+      # Optional: Assetto Corsa UDP server plugin telemetry port
+      - "${OPENPIT_AC_UDP_PORT:-9996}:9996/udp"
+    environment:
+      OPENPIT_HOST: "0.0.0.0"
+      OPENPIT_PORT: "4100"
+      OPENPIT_DB_PATH: "${OPENPIT_DB_PATH:-/data/openpit-venue.sqlite}"
+      OPENPIT_PUBLIC_HOST: "${OPENPIT_PUBLIC_HOST:-127.0.0.1}"
+      OPENPIT_CORS_ORIGINS: "${OPENPIT_CORS_ORIGINS:-}"
+      OPENPIT_SECURE_COOKIES: "${OPENPIT_SECURE_COOKIES:-false}"
+      OPENPIT_TRUST_PROXY: "${OPENPIT_TRUST_PROXY:-false}"
+      OPENPIT_AC_SERVER_BIN: "${OPENPIT_AC_SERVER_BIN:-}"
+    volumes:
+      - venue-data:/data
+
+  hub:
+    profiles: ["hub"]
+    build:
+      context: .
+      dockerfile: Dockerfile.hub
+    restart: unless-stopped
+    ports:
+      - "${OPENPIT_HUB_PORT:-4200}:4200"
+    environment:
+      OPENPIT_HUB_HOST: "0.0.0.0"
+      OPENPIT_HUB_PORT: "4200"
+      OPENPIT_HUB_DB_PATH: "${OPENPIT_HUB_DB_PATH:-/data/openpit-hub.sqlite}"
+      OPENPIT_HUB_CORS_ORIGINS: "${OPENPIT_HUB_CORS_ORIGINS:-}"
+      OPENPIT_HUB_SECURE_COOKIES: "${OPENPIT_HUB_SECURE_COOKIES:-false}"
+      OPENPIT_HUB_TRUST_PROXY: "${OPENPIT_HUB_TRUST_PROXY:-false}"
+    volumes:
+      - hub-data:/data
+
+volumes:
+  venue-data:
+  hub-data:
