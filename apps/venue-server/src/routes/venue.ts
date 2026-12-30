@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 import { randomUUID } from "node:crypto";
-import { createReadStream, unlink } from "node:fs";
+import { chmodSync, createReadStream, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -72,6 +72,7 @@ export function buildOpenApiSpec(routes: readonly RegisteredRouteMeta[]) {
 
     const isPublic =
       route.url.startsWith("/api/v1/public/") ||
+      route.url === "/api/v1/drivers/public/:id" ||
       route.url === "/api/v1/health" ||
       route.url === "/api/v1/openapi.json" ||
       route.url === "/api/v1/auth/status" ||
@@ -193,24 +194,41 @@ export function registerVenueRoutes(
 
   app.get("/api/v1/venue/backup", { preHandler: requireAdmin }, async (_request, reply) => {
     const filename = `openpit-venue-backup-${new Date().toISOString().replace(/[:.]/g, "-")}.sqlite`;
-    const tempPath = join(tmpdir(), `openpit-backup-${randomUUID()}.sqlite`);
+    const backupDir = mkdtempSync(join(tmpdir(), "openpit-backup-"));
+    chmodSync(backupDir, 0o700);
+    const tempPath = join(backupDir, `snapshot-${randomUUID()}.sqlite`);
     const escapedPath = tempPath.replace(/'/g, "''");
 
-    db.exec(`VACUUM INTO '${escapedPath}'`);
-
+    let stream: ReturnType<typeof createReadStream> | null = null;
     let cleaned = false;
     const cleanup = () => {
       if (cleaned) return;
       cleaned = true;
-      unlink(tempPath, () => {
+      if (stream && !stream.destroyed) {
+        stream.destroy();
+      }
+      try {
+        rmSync(backupDir, { recursive: true, force: true });
+      } catch {
         // Ignore cleanup errors if already removed.
-      });
+      }
     };
 
-    const stream = createReadStream(tempPath);
+    try {
+      db.exec(`VACUUM INTO '${escapedPath}'`);
+      stream = createReadStream(tempPath);
+    } catch (err) {
+      cleanup();
+      throw err;
+    }
+
     stream.once("close", cleanup);
     stream.once("error", cleanup);
-    reply.raw.once("close", cleanup);
+    reply.raw.once("close", () => {
+      if (!reply.raw.writableEnded) {
+        cleanup();
+      }
+    });
 
     return reply
       .header("Content-Type", "application/x-sqlite3")

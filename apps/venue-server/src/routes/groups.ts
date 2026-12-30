@@ -142,7 +142,7 @@ export function registerGroupRoutes(
       throw new AppError("POLICY_DENIED", "Rig token may only rejoin its own rig", 403);
     }
     const staffView = isStaffAuth(request.auth);
-    const result = groups.rejoinRig(body.rigId, id);
+    const result = groups.rejoinRig(body.rigId, id, isRig ? "walkup" : "staff");
     return {
       session: serializeSession(result.session, staffView || isRig),
       rig: coordinator.toRigDto(result.rig, staffView),
@@ -153,7 +153,7 @@ export function registerGroupRoutes(
     const { id } = request.params as { id: string };
     const body = RemoteJoinBodySchema.parse(request.body);
     const session = groups.makePublicRemoteJoin(id, body);
-    return { session };
+    return { session: serializeSession(session, isStaffAuth(request.auth)) };
   });
 
   app.post("/api/v1/groups/:id/bundle", { preHandler: requireStaff }, async (request) => {

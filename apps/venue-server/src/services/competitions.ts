@@ -260,15 +260,15 @@ export class GroupSessionService {
     if (!session || session.type !== "group") {
       throw new AppError("GROUP_NOT_FOUND", `Group session ${sessionId} not found`, 404);
     }
-    if (session.status === "completed" || session.status === "cancelled") {
-      throw new AppError("GROUP_CLOSED", `Group session ${sessionId} is ${session.status}`, 409);
-    }
     const rig = this.repos.rigs.getRigById(input.rigId);
     if (!rig) {
       throw new AppError("RIG_NOT_FOUND", `Rig ${input.rigId} not found`, 404);
     }
     if (source === "walkup") {
       this.assertSelfHostAllowed([rig.id]);
+    }
+    if (session.status === "completed" || session.status === "cancelled") {
+      throw new AppError("GROUP_CLOSED", `Group session ${sessionId} is ${session.status}`, 409);
     }
     if (
       rig.activeSessionId &&
@@ -352,13 +352,31 @@ export class GroupSessionService {
     return { session, rig: updatedRig };
   }
 
-  rejoinRig(rigId: string, sessionId: string): { session: SessionRecord; rig: RigRecord } {
+  rejoinRig(
+    rigId: string,
+    sessionId: string,
+    source: "staff" | "walkup" = "staff",
+  ): { session: SessionRecord; rig: RigRecord } {
+    if (source === "walkup") {
+      this.assertSelfHostAllowed([rigId]);
+    }
     const prev = this.repos.sessions.getSessionRig(sessionId, rigId);
-    return this.joinGroup(sessionId, {
-      rigId,
-      driverId: prev?.driverId ?? null,
-      carSlug: prev?.carSlug,
-    });
+    if (!prev && source === "walkup") {
+      throw new AppError(
+        "NOT_IN_GROUP",
+        `Rig ${rigId} has no prior seat in group session ${sessionId}`,
+        404,
+      );
+    }
+    return this.joinGroup(
+      sessionId,
+      {
+        rigId,
+        driverId: prev?.driverId ?? null,
+        carSlug: prev?.carSlug,
+      },
+      source,
+    );
   }
 
   makePublicRemoteJoin(
@@ -387,6 +405,19 @@ export class GroupSessionService {
         ? session.serverConfig.httpPort
         : 8081);
 
+    let effectivePassword = input.password;
+    if (effectivePassword === undefined && session.joinUri) {
+      try {
+        const parsed = new URL(session.joinUri);
+        const existingPassword = parsed.searchParams.get("password");
+        if (existingPassword !== null && existingPassword.length > 0) {
+          effectivePassword = existingPassword;
+        }
+      } catch {
+        // Ignore unparseable legacy joinUri values.
+      }
+    }
+
     let joinUri = session.joinUri;
     if (session.sim === "ac") {
       joinUri = acAdapter.buildLaunchUri({
@@ -397,11 +428,11 @@ export class GroupSessionService {
         durationMinutes: session.durationMinutes,
         serverHost: host,
         httpPort,
-        password: input.password,
+        password: effectivePassword,
       });
       // Ensure Content Manager quick-join URI format even if adapter evolves.
       if (!joinUri.startsWith("acmanager://")) {
-        joinUri = buildContentManagerJoinUri(host, httpPort, input.password);
+        joinUri = buildContentManagerJoinUri(host, httpPort, effectivePassword);
       }
     }
 
@@ -619,6 +650,27 @@ export class ChallengeService {
       prizesText: patch.prizesText,
       status: patch.status,
     })!;
+
+    if (updated.leaderboardSlug) {
+      const board = this.repos.leaderboards.getBoardBySlug(updated.leaderboardSlug);
+      if (board) {
+        const nextFilters = {
+          ...board.filters,
+          from: updated.startsAt,
+          to: updated.endsAt,
+        };
+        if (updated.carClass) {
+          nextFilters.carClass = updated.carClass;
+        } else {
+          delete nextFilters.carClass;
+        }
+        this.repos.leaderboards.updateBoard(board.id, {
+          title: updated.title,
+          filters: nextFilters,
+        });
+      }
+    }
+
     return updated;
   }
 
@@ -830,7 +882,16 @@ export class LeagueService {
   updateEntry(
     entryId: string,
     patch: { carSlug?: string | null; checkedIn?: boolean; heatNumber?: number | null; seedOrder?: number | null },
+    expectedLeagueId?: string,
   ): LeagueEntryRecord {
+    if (expectedLeagueId) {
+      const owned = this.repos.competitions
+        .listLeagueEntries(expectedLeagueId)
+        .find((e) => e.id === entryId);
+      if (!owned) {
+        throw new AppError("ENTRY_NOT_FOUND", `League entry ${entryId} not found`, 404);
+      }
+    }
     const updated = this.repos.competitions.updateLeagueEntry(entryId, patch);
     if (!updated) {
       throw new AppError("ENTRY_NOT_FOUND", `League entry ${entryId} not found`, 404);
@@ -838,7 +899,15 @@ export class LeagueService {
     return updated;
   }
 
-  removeEntry(entryId: string): boolean {
+  removeEntry(entryId: string, expectedLeagueId?: string): boolean {
+    if (expectedLeagueId) {
+      const owned = this.repos.competitions
+        .listLeagueEntries(expectedLeagueId)
+        .find((e) => e.id === entryId);
+      if (!owned) {
+        return false;
+      }
+    }
     return this.repos.competitions.removeLeagueEntry(entryId);
   }
 
@@ -847,6 +916,17 @@ export class LeagueService {
     availableRigCount?: number,
   ): { heatCount: number; rigCount: number; heats: Record<number, LeagueEntryRecord[]> } {
     const { entries } = this.getLeague(leagueId);
+    const rigCount = availableRigCount ?? this.repos.rigs.listRigs().length;
+    if (!Number.isInteger(rigCount) || rigCount <= 0) {
+      throw new AppError("NO_RIGS", "availableRigCount must be a positive integer", 400);
+    }
+
+    for (const entry of entries) {
+      if (!entry.checkedIn && entry.heatNumber !== null) {
+        this.repos.competitions.updateLeagueEntry(entry.id, { heatNumber: null });
+      }
+    }
+
     const checkedIn = entries
       .filter((e) => e.checkedIn)
       .sort((a, b) => {
@@ -855,11 +935,6 @@ export class LeagueService {
         if (seedA !== seedB) return seedA - seedB;
         return a.createdAt.localeCompare(b.createdAt);
       });
-
-    const rigCount = availableRigCount ?? this.repos.rigs.listRigs().length;
-    if (!Number.isInteger(rigCount) || rigCount <= 0) {
-      throw new AppError("NO_RIGS", "availableRigCount must be a positive integer", 400);
-    }
 
     const heatCount = checkedIn.length === 0 ? 0 : Math.ceil(checkedIn.length / rigCount);
     const heats: Record<number, LeagueEntryRecord[]> = {};
@@ -889,9 +964,9 @@ export class LeagueService {
     });
   }
 
-  advanceRoundStage(roundId: string): LeagueRoundRecord {
+  advanceRoundStage(roundId: string, expectedLeagueId?: string): LeagueRoundRecord {
     const round = this.repos.competitions.getLeagueRoundById(roundId);
-    if (!round) {
+    if (!round || (expectedLeagueId && round.leagueId !== expectedLeagueId)) {
       throw new AppError("ROUND_NOT_FOUND", `League round ${roundId} not found`, 404);
     }
 
@@ -914,13 +989,15 @@ export class LeagueService {
     roundId: string,
   ): { results: LeagueResultRecord[]; standings: LeagueStandingRow[] } {
     const current = this.repos.competitions.listLeagueResults({ roundId });
+    const activeRows = current.filter((r) => !r.disqualified);
     const allHaveTotalTime =
-      current.length > 0 && current.every((r) => r.totalTimeMs !== null);
+      activeRows.length > 0 && activeRows.every((r) => r.totalTimeMs !== null);
     const allHaveBestLap =
-      current.length > 0 && current.every((r) => r.bestLapMs !== null);
+      activeRows.length > 0 && activeRows.every((r) => r.bestLapMs !== null);
 
     const sorted = [...current].sort((a, b) => {
       if (a.disqualified !== b.disqualified) return a.disqualified ? 1 : -1;
+      if (a.disqualified && b.disqualified) return a.position - b.position;
       if (allHaveTotalTime) {
         const effA = a.totalTimeMs! + Math.round(a.penaltySeconds * 1000);
         const effB = b.totalTimeMs! + Math.round(b.penaltySeconds * 1000);
@@ -971,9 +1048,10 @@ export class LeagueService {
       disqualified?: boolean;
       stageLabel?: string | null;
     },
+    expectedLeagueId?: string,
   ): { results: LeagueResultRecord[]; standings: LeagueStandingRow[] } {
     const round = this.repos.competitions.getLeagueRoundById(roundId);
-    if (!round) {
+    if (!round || (expectedLeagueId && round.leagueId !== expectedLeagueId)) {
       throw new AppError("ROUND_NOT_FOUND", `League round ${roundId} not found`, 404);
     }
     const league = this.repos.competitions.getLeagueById(round.leagueId)!;
@@ -1008,9 +1086,10 @@ export class LeagueService {
       disqualified?: boolean;
       stageLabel?: string | null;
     },
+    expectedLeagueId?: string,
   ): { results: LeagueResultRecord[]; standings: LeagueStandingRow[] } {
     const round = this.repos.competitions.getLeagueRoundById(roundId);
-    if (!round) {
+    if (!round || (expectedLeagueId && round.leagueId !== expectedLeagueId)) {
       throw new AppError("ROUND_NOT_FOUND", `League round ${roundId} not found`, 404);
     }
     const league = this.repos.competitions.getLeagueById(round.leagueId)!;

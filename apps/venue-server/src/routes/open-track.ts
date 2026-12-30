@@ -127,9 +127,9 @@ export function registerOpenTrackRoutes(
     "/api/v1/open-track/:id/guests/:guestId/start",
     { preHandler: requireStaff },
     async (request) => {
-      const { guestId } = request.params as { id: string; guestId: string };
+      const { id, guestId } = request.params as { id: string; guestId: string };
       const body = StartGuestBodySchema.parse(request.body ?? {});
-      return openTrack.startGuest(guestId, body.rigId);
+      return openTrack.startGuest(guestId, body.rigId, id);
     },
   );
 
@@ -137,9 +137,9 @@ export function registerOpenTrackRoutes(
     "/api/v1/open-track/:id/guests/:guestId/move-rig",
     { preHandler: requireStaff },
     async (request) => {
-      const { guestId } = request.params as { id: string; guestId: string };
+      const { id, guestId } = request.params as { id: string; guestId: string };
       const body = MoveGuestRigBodySchema.parse(request.body);
-      return openTrack.moveGuestRig(guestId, body.targetRigId);
+      return openTrack.moveGuestRig(guestId, body.targetRigId, id);
     },
   );
 
@@ -147,8 +147,8 @@ export function registerOpenTrackRoutes(
     "/api/v1/open-track/:id/guests/:guestId/send-again",
     { preHandler: requireStaff },
     async (request) => {
-      const { guestId } = request.params as { id: string; guestId: string };
-      const guest = openTrack.sendAgain(guestId);
+      const { id, guestId } = request.params as { id: string; guestId: string };
+      const guest = openTrack.sendAgain(guestId, id);
       return { guest };
     },
   );

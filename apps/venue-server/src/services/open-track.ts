@@ -502,30 +502,64 @@ export class OpenTrackService {
       this.coordinator.endSession(rigId, "open_track_rotated", true);
     }
 
-    // If the current guest on this rig was paused, mark them done too before advancing.
-    const existingGuest = this.findActiveGuestOnRig(event.id, rigId);
-    if (existingGuest && existingGuest.status === "paused") {
-      this.repos.openTrack.updateGuest(existingGuest.id, {
-        status: "done",
-        assignedRigId: null,
-        remainingMs: 0,
-        runsCompleted: existingGuest.runsCompleted + 1,
-      });
+    let completedId: string | null = null;
+    let assignedId: string | null = null;
+
+    this.db.exec("BEGIN");
+    try {
+      const currentRow = this.db
+        .prepare(
+          `SELECT id, runs_completed FROM open_track_guests
+           WHERE event_id = ? AND assigned_rig_id = ? AND status IN ('assigned', 'racing', 'paused')
+           LIMIT 1`,
+        )
+        .get(event.id, rigId) as { id: string; runs_completed: number } | undefined;
+
+      if (currentRow) {
+        this.db
+          .prepare(
+            `UPDATE open_track_guests
+             SET status = 'done', assigned_rig_id = NULL, remaining_ms = 0, runs_completed = ?
+             WHERE id = ?`,
+          )
+          .run(currentRow.runs_completed + 1, currentRow.id);
+        completedId = currentRow.id;
+      }
+
+      // Only pick queued guests or unassigned paused guests — never steal a guest paused on another rig.
+      const nextRow = this.db
+        .prepare(
+          `SELECT id, remaining_ms FROM open_track_guests
+           WHERE event_id = ?
+             AND (status = 'queued' OR (status = 'paused' AND assigned_rig_id IS NULL))
+           ORDER BY queue_order ASC, created_at ASC
+           LIMIT 1`,
+        )
+        .get(event.id) as { id: string; remaining_ms: number | null } | undefined;
+
+      if (nextRow) {
+        const nextRemainingMs =
+          nextRow.remaining_ms !== null && nextRow.remaining_ms > 0
+            ? nextRow.remaining_ms
+            : event.minutesPerGuest * 60_000;
+        this.db
+          .prepare(
+            `UPDATE open_track_guests
+             SET status = 'assigned', assigned_rig_id = ?, remaining_ms = ?
+             WHERE id = ?`,
+          )
+          .run(rigId, nextRemainingMs, nextRow.id);
+        assignedId = nextRow.id;
+      }
+
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
     }
 
-    const result = this.repos.openTrack.advanceRig(event.id, rigId);
-    let assigned = result.assigned;
-    if (assigned && (assigned.remainingMs === null || assigned.remainingMs <= 0)) {
-      assigned = this.repos.openTrack.updateGuest(assigned.id, {
-        remainingMs: event.minutesPerGuest * 60_000,
-      });
-    }
-
-    const completed =
-      result.completed ??
-      (existingGuest && existingGuest.status === "paused"
-        ? this.repos.openTrack.getGuestById(existingGuest.id)
-        : null);
+    const completed = completedId ? this.repos.openTrack.getGuestById(completedId) : null;
+    const assigned = assignedId ? this.repos.openTrack.getGuestById(assignedId) : null;
 
     this.broadcastQueueUpdated(event.id);
     return { completed, assigned };
@@ -534,9 +568,10 @@ export class OpenTrackService {
   startGuest(
     guestId: string,
     rigId?: string,
+    expectedEventId?: string,
   ): { guest: OpenTrackGuestRecord; rig: RigRecord; sessionId: string } {
     const guest = this.repos.openTrack.getGuestById(guestId);
-    if (!guest) {
+    if (!guest || (expectedEventId && guest.eventId !== expectedEventId)) {
       throw new AppError("GUEST_NOT_FOUND", `Guest ${guestId} not found`, 404);
     }
     const event = this.repos.openTrack.getEventById(guest.eventId);
@@ -569,7 +604,33 @@ export class OpenTrackService {
     if (targetRig.activeSessionId) {
       const existingSession = this.repos.sessions.getSessionById(targetRig.activeSessionId);
       if (existingSession?.type === "open_track") {
+        // Re-queue any guest currently displaced from targetRigId while preserving their remainingMs.
+        const displacedRows = this.db
+          .prepare(
+            `SELECT id, event_id FROM open_track_guests
+             WHERE assigned_rig_id = ? AND id != ? AND status IN ('assigned', 'racing', 'paused')`,
+          )
+          .all(targetRigId, guest.id) as Array<{ id: string; event_id: string }>;
+        const displacedEvents = new Set<string>();
+        for (const row of displacedRows) {
+          const displacedGuest = this.repos.openTrack.getGuestById(row.id);
+          const displacedEvent = this.repos.openTrack.getEventById(row.event_id);
+          if (displacedGuest && displacedEvent) {
+            const preservedMs = this.computeLiveRemainingMs(targetRig, displacedGuest, displacedEvent);
+            this.repos.openTrack.updateGuest(displacedGuest.id, {
+              status: "queued",
+              assignedRigId: null,
+              remainingMs: preservedMs,
+            });
+            if (row.event_id !== event.id) {
+              displacedEvents.add(row.event_id);
+            }
+          }
+        }
         this.coordinator.endSession(targetRigId, "open_track_replaced", false);
+        for (const displacedEventId of displacedEvents) {
+          this.broadcastQueueUpdated(displacedEventId);
+        }
       } else if (targetRig.status !== "demo") {
         throw new AppError(
           "RIG_BUSY",
@@ -734,9 +795,10 @@ export class OpenTrackService {
   moveGuestRig(
     guestId: string,
     targetRigId: string,
+    expectedEventId?: string,
   ): { guest: OpenTrackGuestRecord; rig: RigRecord; remainingMs: number } {
     const guest = this.repos.openTrack.getGuestById(guestId);
-    if (!guest) {
+    if (!guest || (expectedEventId && guest.eventId !== expectedEventId)) {
       throw new AppError("GUEST_NOT_FOUND", `Guest ${guestId} not found`, 404);
     }
     const event = this.repos.openTrack.getEventById(guest.eventId);
@@ -830,9 +892,9 @@ export class OpenTrackService {
     return { guest: updatedGuest, rig: nextRig, remainingMs };
   }
 
-  sendAgain(guestId: string): OpenTrackGuestRecord {
+  sendAgain(guestId: string, expectedEventId?: string): OpenTrackGuestRecord {
     const guest = this.repos.openTrack.getGuestById(guestId);
-    if (!guest) {
+    if (!guest || (expectedEventId && guest.eventId !== expectedEventId)) {
       throw new AppError("GUEST_NOT_FOUND", `Guest ${guestId} not found`, 404);
     }
     const event = this.repos.openTrack.getEventById(guest.eventId);

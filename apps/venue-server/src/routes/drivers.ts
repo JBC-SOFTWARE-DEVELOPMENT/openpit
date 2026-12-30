@@ -60,7 +60,7 @@ const PublicFormSubmitBodySchema = z.object({
   passportId: z.string().trim().min(1).max(120).nullable().optional(),
   organizationSlug: z.string().trim().min(1).max(80).optional(),
   waiverAccepted: z.literal(true),
-  waiverVersion: z.string().trim().min(1).max(40).optional(),
+  waiverVersion: z.string().trim().min(1).max(40),
   answers: z.record(z.unknown()).default({}),
   sponsorOptIn: z.boolean().default(false),
 });

@@ -415,4 +415,146 @@ describe("LeagueService & routes", () => {
     expect(pubRes.body).not.toContain("555-010");
     expect(pubRes.body).not.toContain('"driverId"');
   });
+
+  it("enforces policy on /rejoin, preserves password on /remote-join, syncs challenge updates to leaderboard, validates nested league IDs, clears unchecked-in heats, and ranks non-DSQ rows when DSQ lacks totalTimeMs", async () => {
+    server = await createVenueServer({
+      dbPath: ":memory:",
+      supervisorOptions: { externalHost: "203.0.113.50" },
+    });
+    const cookie = await setupAdmin(server);
+    const rig1 = await createRig(server, cookie, "rig-1", "Rig 1");
+
+    // Host group with password via staff
+    const hostRes = await server.app.inject({
+      method: "POST",
+      url: "/api/v1/groups",
+      headers: { cookie },
+      payload: {
+        title: "Protected Group",
+        mode: "race_group",
+        sim: "ac",
+        trackSlug: "spa",
+        carSlug: "gt3",
+        durationMinutes: 15,
+        rigIds: ["rig-1"],
+        password: "secret",
+      },
+    });
+    const sessionId = hostRes.json().session.id as string;
+    server.coordinator.endSession("rig-1", "disconnect", false);
+
+    // /rejoin via rig token under locked_to_staff MUST return 403
+    const deniedRejoin = await server.app.inject({
+      method: "POST",
+      url: `/api/v1/groups/${sessionId}/rejoin`,
+      headers: { "x-rig-token": rig1.rigToken },
+      payload: { rigId: "rig-1" },
+    });
+    expect(deniedRejoin.statusCode).toBe(403);
+
+    // /remote-join without password preserves existing password; write API key gets redacted URI
+    const remoteRes = await server.app.inject({
+      method: "POST",
+      url: `/api/v1/groups/${sessionId}/remote-join`,
+      headers: { cookie },
+      payload: {
+        enabled: true,
+        remoteSeats: 4,
+        serverHost: "198.51.100.20",
+        httpPort: 8090,
+      },
+    });
+    expect(remoteRes.statusCode).toBe(200);
+    expect(remoteRes.json().session.joinUri).toContain("password=secret");
+
+    const apiKeyRes = await server.app.inject({
+      method: "POST",
+      url: "/api/v1/api-keys",
+      headers: { cookie },
+      payload: { label: "automation", scope: "write" },
+    });
+    expect(apiKeyRes.statusCode).toBe(201);
+    const writeKey = apiKeyRes.json().key as string;
+    const remoteKeyRes = await server.app.inject({
+      method: "POST",
+      url: `/api/v1/groups/${sessionId}/remote-join`,
+      headers: { "x-api-key": writeKey },
+      payload: { enabled: true, remoteSeats: 5 },
+    });
+    expect(remoteKeyRes.statusCode).toBe(200);
+    expect(remoteKeyRes.body).not.toContain("secret");
+
+    // Challenge update syncs title, startsAt, endsAt to linked leaderboard
+    const chal = server.challenges.createChallenge({
+      title: "Old Title",
+      sim: "ac",
+      trackSlug: "monza",
+      carSlug: "gt3",
+      startsAt: "2026-12-01T00:00:00.000Z",
+      endsAt: "2026-12-10T00:00:00.000Z",
+    });
+    server.challenges.updateChallenge(chal.id, {
+      title: "New Title",
+      startsAt: "2026-12-02T00:00:00.000Z",
+      endsAt: "2026-12-15T00:00:00.000Z",
+    });
+    const linkedBoard = server.repos.leaderboards.getBoardBySlug(chal.leaderboardSlug!)!;
+    expect(linkedBoard.title).toBe("New Title");
+    expect(linkedBoard.filters.from).toBe("2026-12-02T00:00:00.000Z");
+    expect(linkedBoard.filters.to).toBe("2026-12-15T00:00:00.000Z");
+
+    // Nested league ownership mismatch returns 404
+    const l1 = server.leagues.createLeague({ name: "L1", sim: "ac", format: "classic" });
+    const l2 = server.leagues.createLeague({ name: "L2", sim: "ac", format: "classic" });
+    const d1 = server.repos.drivers.createDriver({ displayName: "One", handle: "one_drv" });
+    const d2 = server.repos.drivers.createDriver({ displayName: "Two", handle: "two_drv" });
+    const d3 = server.repos.drivers.createDriver({ displayName: "Three", handle: "three_drv" });
+    const e1 = server.leagues.registerDriver(l1.id, { driverId: d1.id, checkedIn: true });
+    const r1 = server.leagues.createRound(l1.id, { roundNumber: 1, name: "R1", trackSlug: "monza" });
+
+    expect(
+      (
+        await server.app.inject({
+          method: "PATCH",
+          url: `/api/v1/leagues/${l2.id}/entries/${e1.id}`,
+          headers: { cookie },
+          payload: { checkedIn: false },
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await server.app.inject({
+          method: "DELETE",
+          url: `/api/v1/leagues/${l2.id}/entries/${e1.id}`,
+          headers: { cookie },
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await server.app.inject({
+          method: "POST",
+          url: `/api/v1/leagues/${l2.id}/rounds/${r1.id}/advance`,
+          headers: { cookie },
+        })
+      ).statusCode,
+    ).toBe(404);
+
+    // splitHeats clears heatNumber for unchecked-in entries
+    server.leagues.splitHeats(l1.id, 1);
+    expect(server.repos.competitions.listLeagueEntries(l1.id)[0]!.heatNumber).toBe(1);
+    server.leagues.updateEntry(e1.id, { checkedIn: false }, l1.id);
+    server.leagues.splitHeats(l1.id, 1);
+    expect(server.repos.competitions.listLeagueEntries(l1.id)[0]!.heatNumber).toBeNull();
+
+    // Non-DSQ rows still sorted by effective totalTimeMs even if a DSQ row has totalTimeMs: null
+    server.leagues.recordResult(r1.id, { driverId: d1.id, position: 1, totalTimeMs: 600_000, penaltySeconds: 10 });
+    server.leagues.recordResult(r1.id, { driverId: d2.id, position: 2, totalTimeMs: 605_000 });
+    const resDsq = server.leagues.recordResult(r1.id, { driverId: d3.id, position: 3, disqualified: true, totalTimeMs: null });
+    expect(resDsq.standings[0]!.driverPublicId).toBe(d2.publicId);
+    expect(resDsq.standings[1]!.driverPublicId).toBe(d1.publicId);
+    expect(resDsq.standings[2]!.driverPublicId).toBe(d3.publicId);
+    expect(resDsq.standings[2]!.points).toBe(0);
+  });
 });

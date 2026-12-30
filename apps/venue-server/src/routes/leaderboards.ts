@@ -89,7 +89,9 @@ export function registerLeaderboardRoutes(
       options.to = query.to.trim();
     }
     if (query.verifiedOnly === "true") options.verifiedOnly = true;
+    if (query.verifiedOnly === "false") options.verifiedOnly = false;
     if (query.fixedSetupOnly === "true") options.fixedSetupOnly = true;
+    if (query.fixedSetupOnly === "false") options.fixedSetupOnly = false;
     if (query.includeGlobalTimes === "true") options.includeGlobalTimes = true;
     if (query.includeGlobalTimes === "false") options.includeGlobalTimes = false;
 
@@ -159,10 +161,23 @@ export function registerLeaderboardRoutes(
 
   app.patch("/api/v1/leaderboards/:id", { preHandler: requireStaff }, async (request, reply) => {
     const { id } = request.params as { id: string };
+    const existing = repos.leaderboards.getBoardById(id);
+    if (!existing) return reply.code(404).send({ error: "Leaderboard not found" });
+
     const body = UpdateLeaderboardBodySchema.parse(request.body);
+    const mergedFilters =
+      body.filters !== undefined
+        ? {
+            ...body.filters,
+            includeEventGuests:
+              body.filters.includeEventGuests ?? existing.filters.includeEventGuests ?? false,
+          }
+        : undefined;
+
     try {
       const updated = repos.leaderboards.updateBoard(id, {
         ...body,
+        ...(mergedFilters !== undefined ? { filters: mergedFilters } : {}),
         ...(body.slug ? { slug: slugify(body.slug, "board") } : {}),
       });
       if (!updated) return reply.code(404).send({ error: "Leaderboard not found" });

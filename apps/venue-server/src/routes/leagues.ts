@@ -124,9 +124,9 @@ export function registerLeagueRoutes(
     "/api/v1/leagues/:id/entries/:entryId",
     { preHandler: requireStaff },
     async (request) => {
-      const { entryId } = request.params as { id: string; entryId: string };
+      const { id, entryId } = request.params as { id: string; entryId: string };
       const body = UpdateEntryBodySchema.parse(request.body);
-      return { entry: leagues.updateEntry(entryId, body) };
+      return { entry: leagues.updateEntry(entryId, body, id) };
     },
   );
 
@@ -134,8 +134,8 @@ export function registerLeagueRoutes(
     "/api/v1/leagues/:id/entries/:entryId",
     { preHandler: requireStaff },
     async (request, reply) => {
-      const { entryId } = request.params as { id: string; entryId: string };
-      if (!leagues.removeEntry(entryId)) {
+      const { id, entryId } = request.params as { id: string; entryId: string };
+      if (!leagues.removeEntry(entryId, id)) {
         return reply.code(404).send({ error: "League entry not found" });
       }
       return { ok: true };
@@ -167,8 +167,8 @@ export function registerLeagueRoutes(
     "/api/v1/leagues/:id/rounds/:roundId/advance",
     { preHandler: requireStaff },
     async (request) => {
-      const { roundId } = request.params as { id: string; roundId: string };
-      return { round: leagues.advanceRoundStage(roundId) };
+      const { id, roundId } = request.params as { id: string; roundId: string };
+      return { round: leagues.advanceRoundStage(roundId, id) };
     },
   );
 
@@ -176,9 +176,9 @@ export function registerLeagueRoutes(
     "/api/v1/leagues/:id/rounds/:roundId/results",
     { preHandler: requireStaff },
     async (request) => {
-      const { roundId } = request.params as { id: string; roundId: string };
+      const { id, roundId } = request.params as { id: string; roundId: string };
       const body = RecordResultBodySchema.parse(request.body);
-      return leagues.recordResult(roundId, body);
+      return leagues.recordResult(roundId, body, id);
     },
   );
 
@@ -186,13 +186,13 @@ export function registerLeagueRoutes(
     "/api/v1/leagues/:id/rounds/:roundId/results/:driverId",
     { preHandler: requireStaff },
     async (request) => {
-      const { roundId, driverId } = request.params as {
+      const { id, roundId, driverId } = request.params as {
         id: string;
         roundId: string;
         driverId: string;
       };
       const body = UpdateResultPenaltyBodySchema.parse(request.body);
-      return leagues.updateResultPenalty(roundId, driverId, body);
+      return leagues.updateResultPenalty(roundId, driverId, body, id);
     },
   );
 

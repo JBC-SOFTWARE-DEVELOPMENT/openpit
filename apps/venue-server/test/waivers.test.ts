@@ -225,5 +225,106 @@ describe("QR Waivers, Public Drivers, Branding, Backup & OpenAPI", () => {
     ]) {
       expect(spec.paths[expectedPath]).toBeDefined();
     }
+    const pubAliasOp = (spec.paths["/api/v1/drivers/public/{id}"] as { get?: { security?: unknown[] } })?.get;
+    expect(pubAliasOp?.security).toEqual([]);
+  });
+
+  it("requires waiverVersion on submit, exports /api/v1/forms/sponsors.csv, and cleans up backup temp dir on success and failure", async () => {
+    const { readdirSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { vi } = await import("vitest");
+
+    server = await createVenueServer({ dbPath: ":memory:" });
+    const cookie = await setupAdmin(server);
+
+    const formRes = await server.app.inject({
+      method: "POST",
+      url: "/api/v1/forms",
+      headers: { cookie },
+      payload: {
+        slug: "strict-waiver",
+        title: "Strict Waiver",
+        waiverText: "Exact v3 text",
+        waiverVersion: "3.0",
+        sponsorName: "Turbo Co",
+      },
+    });
+    const formId = formRes.json().form.id as string;
+
+    // Missing waiverVersion rejected with 400
+    const missingVer = await server.app.inject({
+      method: "POST",
+      url: "/api/v1/public/forms/strict-waiver/submit",
+      payload: {
+        displayName: "No Version",
+        waiverAccepted: true,
+      },
+    });
+    expect(missingVer.statusCode).toBe(400);
+
+    // Stale waiverVersion rejected with 409
+    const staleVer = await server.app.inject({
+      method: "POST",
+      url: "/api/v1/public/forms/strict-waiver/submit",
+      payload: {
+        displayName: "Old Version",
+        waiverAccepted: true,
+        waiverVersion: "2.0",
+      },
+    });
+    expect(staleVer.statusCode).toBe(409);
+
+    // Valid submission with sponsor opt-in
+    const okSub = await server.app.inject({
+      method: "POST",
+      url: "/api/v1/public/forms/strict-waiver/submit",
+      payload: {
+        displayName: "Opted Driver",
+        handle: "opted_drv",
+        email: "opted@example.com",
+        waiverAccepted: true,
+        waiverVersion: "3.0",
+        sponsorOptIn: true,
+      },
+    });
+    expect(okSub.statusCode).toBe(201);
+
+    const allSponsorsCsv = await server.app.inject({
+      method: "GET",
+      url: `/api/v1/forms/sponsors.csv?formId=${formId}`,
+      headers: { cookie },
+    });
+    expect(allSponsorsCsv.statusCode).toBe(200);
+    expect(allSponsorsCsv.body).toContain("opted@example.com");
+
+    // Backup temp dir cleanup on success
+    const beforeDirs = new Set(readdirSync(tmpdir()).filter((n) => n.startsWith("openpit-backup-")));
+    const okBackup = await server.app.inject({
+      method: "GET",
+      url: "/api/v1/venue/backup",
+      headers: { cookie },
+    });
+    expect(okBackup.statusCode).toBe(200);
+    await new Promise((r) => setTimeout(r, 50));
+    const afterSuccessDirs = readdirSync(tmpdir()).filter(
+      (n) => n.startsWith("openpit-backup-") && !beforeDirs.has(n),
+    );
+    expect(afterSuccessDirs).toEqual([]);
+
+    // Backup temp dir cleanup on VACUUM INTO failure
+    const spy = vi.spyOn(server.db, "exec").mockImplementationOnce(() => {
+      throw new Error("disk full");
+    });
+    const failBackup = await server.app.inject({
+      method: "GET",
+      url: "/api/v1/venue/backup",
+      headers: { cookie },
+    });
+    spy.mockRestore();
+    expect(failBackup.statusCode).toBe(500);
+    const afterFailDirs = readdirSync(tmpdir()).filter(
+      (n) => n.startsWith("openpit-backup-") && !beforeDirs.has(n),
+    );
+    expect(afterFailDirs).toEqual([]);
   });
 });

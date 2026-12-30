@@ -415,4 +415,97 @@ describe("OpenTrackService & routes", () => {
       ws.close();
     }
   });
+
+  it("does not steal paused guests from another rig during assignNextGuest, cleans up displaced guests in startGuest, rejects mismatched eventId with 404, and updates bestTrafficScore on handleTrafficEvent", async () => {
+    let nowMs = Date.parse("2026-12-30T15:00:00.000Z");
+    server = await createVenueServer({
+      dbPath: ":memory:",
+      now: () => nowMs,
+    });
+    const cookie = await setupAdmin(server);
+    await createRig(server, cookie, "rig-1", "Rig 1");
+    await createRig(server, cookie, "rig-2", "Rig 2");
+
+    const ev1 = server.openTrack.createEvent({
+      name: "Event One",
+      mode: "traffic",
+      sim: "ac",
+      trackSlug: "shuto",
+      carSlug: "gtr",
+      rigIds: ["rig-1", "rig-2"],
+      minutesPerGuest: 5,
+      lives: 3,
+    });
+    const ev2 = server.openTrack.createEvent({
+      name: "Event Two",
+      mode: "laps",
+      sim: "ac",
+      trackSlug: "monza",
+      carSlug: "gt3",
+      rigIds: ["rig-1"],
+      minutesPerGuest: 5,
+    });
+
+    const gA = server.openTrack.addGuest(ev1.id, "Guest A");
+    const gB = server.openTrack.addGuest(ev1.id, "Guest B");
+    const gC = server.openTrack.addGuest(ev1.id, "Guest C");
+
+    // Cross-event guestId mismatch returns 404
+    const mismatchStart = await server.app.inject({
+      method: "POST",
+      url: `/api/v1/open-track/${ev2.id}/guests/${gA.id}/start`,
+      headers: { cookie },
+    });
+    expect(mismatchStart.statusCode).toBe(404);
+    const mismatchMove = await server.app.inject({
+      method: "POST",
+      url: `/api/v1/open-track/${ev2.id}/guests/${gA.id}/move-rig`,
+      headers: { cookie },
+      payload: { targetRigId: "rig-2" },
+    });
+    expect(mismatchMove.statusCode).toBe(404);
+    const mismatchSend = await server.app.inject({
+      method: "POST",
+      url: `/api/v1/open-track/${ev2.id}/guests/${gA.id}/send-again`,
+      headers: { cookie },
+    });
+    expect(mismatchSend.statusCode).toBe(404);
+
+    // Start A on rig-1, start B on rig-2, pause rig-2 (B stays paused WITH assignedRigId = "rig-2")
+    const startedA = server.openTrack.startGuest(gA.id, "rig-1");
+    server.openTrack.startGuest(gB.id, "rig-2");
+    nowMs += 30_000;
+    server.openTrack.pauseRig("rig-2", ev1.id);
+
+    // handleTrafficEvent updates Guest A's bestTrafficScore
+    server.openTrack.handleTrafficEvent({
+      sessionId: startedA.sessionId,
+      rigId: "rig-1",
+      type: "near_miss",
+      pointsDelta: 500,
+      totalScore: 1_250,
+      combo: 3,
+      livesRemaining: 3,
+      speedKmh: 215,
+      timestampMs: nowMs,
+    });
+    expect(server.repos.openTrack.getGuestById(gA.id)!.bestTrafficScore).toBe(1_250);
+
+    // Rotating rig-1 must NOT steal paused Guest B from rig-2; it must assign Guest C
+    const rot = server.openTrack.assignNextGuest("rig-1", ev1.id);
+    expect(rot.completed?.id).toBe(gA.id);
+    expect(rot.assigned?.id).toBe(gC.id);
+    const bAfterRot = server.repos.openTrack.getGuestById(gB.id)!;
+    expect(bAfterRot.status).toBe("paused");
+    expect(bAfterRot.assignedRigId).toBe("rig-2");
+
+    // Starting C on rig-1, then starting gA on rig-1 displaces C cleanly
+    server.openTrack.startGuest(gC.id, "rig-1");
+    nowMs += 45_000;
+    server.openTrack.startGuest(gA.id, "rig-1");
+    const cAfterDisplace = server.repos.openTrack.getGuestById(gC.id)!;
+    expect(cAfterDisplace.status).toBe("queued");
+    expect(cAfterDisplace.assignedRigId).toBeNull();
+    expect(cAfterDisplace.remainingMs).toBe(255_000);
+  });
 });

@@ -312,4 +312,96 @@ describe("Lap Editor & Leaderboards", () => {
       ws.close();
     }
   });
+
+  it("preserves includeEventGuests: false when PATCH replaces filters without specifying it, and supports verifiedOnly=false / fixedSetupOnly=false query overrides", async () => {
+    server = await createVenueServer({ dbPath: ":memory:" });
+    const cookie = await setupAdmin(server);
+    const rig = server.repos.rigs.createRig({ id: "rig-1", name: "Rig 1", zone: "main" });
+    const session = server.repos.sessions.createSession({
+      type: "open_track",
+      mode: "hotlap",
+      status: "running",
+      sim: "ac",
+      trackSlug: "monza",
+      carSlug: "gt3",
+      durationMinutes: 10,
+    });
+    const guest = server.repos.drivers.createDriver({
+      displayName: "Guest Driver",
+      handle: "guest_drv",
+      isEventGuest: true,
+    });
+    const regular = server.repos.drivers.createDriver({
+      displayName: "Regular Driver",
+      handle: "reg_drv",
+      isEventGuest: false,
+    });
+    server.repos.laps.createLap({
+      sessionId: session.id,
+      rigId: rig.id,
+      driverId: guest.id,
+      sim: "ac",
+      trackSlug: "monza",
+      carSlug: "gt3",
+      lapNumber: 1,
+      lapTimeMs: 105_000,
+      isValid: true,
+      isEventGuest: true,
+    });
+    server.repos.laps.createLap({
+      sessionId: session.id,
+      rigId: rig.id,
+      driverId: regular.id,
+      sim: "ac",
+      trackSlug: "monza",
+      carSlug: "gt3",
+      lapNumber: 1,
+      lapTimeMs: 110_000,
+      isValid: true,
+      verifiedContent: false,
+      fixedSetup: false,
+      isEventGuest: false,
+    });
+
+    const created = await server.app.inject({
+      method: "POST",
+      url: "/api/v1/leaderboards",
+      headers: { cookie },
+      payload: {
+        slug: "strict-monza",
+        title: "Strict Monza",
+        mode: "laps",
+        filters: { sim: "ac", trackSlug: "monza", verifiedOnly: true, fixedSetupOnly: true },
+      },
+    });
+    const boardId = created.json().leaderboard.id as string;
+
+    // PATCH filters without includeEventGuests -> must stay false!
+    const patched = await server.app.inject({
+      method: "PATCH",
+      url: `/api/v1/leaderboards/${boardId}`,
+      headers: { cookie },
+      payload: {
+        filters: { sim: "ac", trackSlug: "monza", verifiedOnly: true, fixedSetupOnly: true },
+      },
+    });
+    expect(patched.statusCode).toBe(200);
+    expect(patched.json().leaderboard.filters.includeEventGuests).toBe(false);
+
+    // Default query still excludes unverified regular lap AND event guest
+    const strictView = await server.app.inject({
+      method: "GET",
+      url: "/api/v1/public/leaderboards/strict-monza",
+    });
+    expect(strictView.json().entries).toHaveLength(0);
+
+    // verifiedOnly=false&fixedSetupOnly=false reveals unverified regular lap while STILL hiding event guest!
+    const overriddenView = await server.app.inject({
+      method: "GET",
+      url: "/api/v1/public/leaderboards/strict-monza?verifiedOnly=false&fixedSetupOnly=false",
+    });
+    expect(overriddenView.statusCode).toBe(200);
+    expect(overriddenView.json().entries).toHaveLength(1);
+    expect(overriddenView.json().entries[0].driverHandle).toBe("reg_drv");
+  });
 });
