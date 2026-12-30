@@ -104,10 +104,10 @@ describe("Assetto Corsa adapter (full tier)", () => {
   it("generates entry_list.ini and strips CRLF injection in driver/model/skin/guid fields", () => {
     const ini = generateAcEntryListIni([
       {
-        model: "ks_ferrari_488_gt3",
-        skin: "00_red",
+        model: "ks_ferrari_488_gt3\r\nEVIL_MODEL=1",
+        skin: "00_red\r\nEVIL_SKIN=1",
         driverName: "Alex\r\n[CAR_99]\nGUID=evil",
-        guid: "76561198000000001",
+        guid: "76561198000000001\r\nEVIL_GUID=1",
         ballastKg: 15,
         restrictor: 5,
         spectatorMode: false,
@@ -125,9 +125,9 @@ describe("Assetto Corsa adapter (full tier)", () => {
 
     expect(ini).toContain("[CAR_0]");
     expect(ini).toContain("[CAR_1]");
-    expect(ini).toContain("MODEL=ks_ferrari_488_gt3");
-    expect(ini).toContain("SKIN=00_red");
-    expect(ini).toContain("GUID=76561198000000001");
+    expect(ini).toContain("MODEL=ks_ferrari_488_gt3EVIL_MODEL=1");
+    expect(ini).toContain("SKIN=00_redEVIL_SKIN=1");
+    expect(ini).toContain("GUID=76561198000000001EVIL_GUID=1");
     expect(ini).toContain("BALLAST=15");
     expect(ini).toContain("RESTRICTOR=5");
     expect(ini).toContain("SPECTATOR_MODE=0");
@@ -135,9 +135,47 @@ describe("Assetto Corsa adapter (full tier)", () => {
     expect(ini).not.toContain("\r");
     expect(ini).not.toMatch(/^\[CAR_99\]$/m);
     expect(ini).not.toMatch(/^GUID=evil$/m);
+    expect(ini).not.toMatch(/^EVIL_MODEL=1$/m);
+    expect(ini).not.toMatch(/^EVIL_SKIN=1$/m);
+    expect(ini).not.toMatch(/^EVIL_GUID=1$/m);
   });
 
-  it("generates clean AssettoServer extra_cfg.yml for AI traffic", () => {
+  it("strips semicolons from carSlugs, clamps ABS/TC to 0..2, and validates ports", () => {
+    const ini = generateAcServerCfgIni({
+      serverName: "Hardened",
+      trackSlug: "monza",
+      carSlugs: ["ks_ferrari_488_gt3;injected_car", "  ;  ", "ks_porsche_911_gt3_r_2016"],
+      maxClients: 6,
+      absAllowed: 9 as never,
+      tcAllowed: -4 as never,
+    });
+
+    expect(ini).toContain("CARS=ks_ferrari_488_gt3injected_car;ks_porsche_911_gt3_r_2016");
+    expect(ini).toContain("ABS_ALLOWED=2");
+    expect(ini).toContain("TC_ALLOWED=0");
+
+    expect(() =>
+      generateAcServerCfgIni({
+        serverName: "Bad Port",
+        trackSlug: "monza",
+        carSlugs: ["ks_ferrari_488_gt3"],
+        maxClients: 4,
+        udpPort: 0,
+      }),
+    ).toThrow(RangeError);
+
+    expect(() =>
+      generateAcServerCfgIni({
+        serverName: "Bad Plugin Port",
+        trackSlug: "monza",
+        carSlugs: ["ks_ferrari_488_gt3"],
+        maxClients: 4,
+        pluginLocalPort: 70000,
+      }),
+    ).toThrow(RangeError);
+  });
+
+  it("generates clean AssettoServer extra_cfg.yml for AI traffic and guards density lookup", () => {
     const yml = generateAssettoServerExtraCfgYml({
       serverName: "Shutoko Traffic",
       trackSlug: "shutoko",
@@ -165,9 +203,27 @@ describe("Assetto Corsa adapter (full tier)", () => {
     expect(yml).toContain("Aggression:");
     expect(yml).toContain("ForceHttps: false");
     expect(yml).not.toContain("\r");
+
+    const protoFallback = generateAssettoServerExtraCfgYml({
+      serverName: "Proto Guard",
+      trackSlug: "shutoko",
+      carSlugs: ["ks_nissan_skyline_r34"],
+      maxClients: 8,
+      trafficEnabled: true,
+      trafficConfig: {
+        enabled: true,
+        lives: 3,
+        nearMissDistanceMeters: 2.8,
+        minSpeedKmh: 80,
+        nearMissCooldownMs: 1500,
+        comboDecayMs: 4000,
+        density: "toString" as never,
+      },
+    });
+    expect(protoFallback).toContain("MaxAiTargetCount: 240");
   });
 
-  it("generates client-side race.ini for solo practice/hotlap/race vs AI", () => {
+  it("generates client-side race.ini for solo practice/hotlap/race vs AI and trims serverHost", () => {
     const ini = generateAcRaceIni({
       sim: "ac",
       trackSlug: "spa",
@@ -175,6 +231,7 @@ describe("Assetto Corsa adapter (full tier)", () => {
       sessionMode: "hotlap",
       durationMinutes: 20,
       driverName: "Rig 1\r\n[HACK]\nX=1",
+      serverHost: "   ",
       fixedSetup: true,
       assistsAllowed: false,
     });
@@ -195,15 +252,43 @@ describe("Assetto Corsa adapter (full tier)", () => {
     expect(ini).toContain("TRACK=spa");
     expect(ini).toContain("MODEL=ks_ferrari_488_gt3");
     expect(ini).toContain("ACTIVE=0");
+    expect(ini).toContain("SERVER_IP=");
     expect(ini).toContain("FIXED_SETUP=1");
     expect(ini).toContain("TYPE=4");
     expect(ini).toContain("ABS=0");
     expect(ini).toContain("TRACTION_CONTROL=0");
     expect(ini).not.toContain("\r");
     expect(ini).not.toMatch(/^\[HACK\]$/m);
+
+    const remoteIni = generateAcRaceIni({
+      sim: "ac",
+      trackSlug: "spa",
+      carSlug: "ks_ferrari_488_gt3",
+      sessionMode: "race_group",
+      durationMinutes: 15,
+      serverHost: "  10.0.0.8  ",
+      udpPort: 9601,
+      httpPort: 8082,
+    });
+    expect(remoteIni).toContain("ACTIVE=1");
+    expect(remoteIni).toContain("SERVER_IP=10.0.0.8");
+    expect(remoteIni).toContain("SERVER_PORT=9601");
+    expect(remoteIni).toContain("SERVER_HTTP_PORT=8082");
+
+    expect(() =>
+      generateAcRaceIni({
+        sim: "ac",
+        trackSlug: "spa",
+        carSlug: "ks_ferrari_488_gt3",
+        sessionMode: "race_group",
+        durationMinutes: 15,
+        serverHost: "10.0.0.8",
+        httpPort: 99999,
+      }),
+    ).toThrow(RangeError);
   });
 
-  it("builds properly URL-encoded Content Manager join URIs", () => {
+  it("builds properly URL-encoded Content Manager join URIs and rejects empty hosts", () => {
     const uri = buildContentManagerJoinUri("192.168.1.50", 8081, "p@ss word&x=1");
     expect(uri).toBe(
       "acmanager://race/online/join?ip=192.168.1.50&httpPort=8081&password=p%40ss%20word%26x%3D1",
@@ -212,11 +297,13 @@ describe("Assetto Corsa adapter (full tier)", () => {
     const noPwd = buildContentManagerJoinUri("venue.local", 8082);
     expect(noPwd).toBe("acmanager://race/online/join?ip=venue.local&httpPort=8082");
 
+    expect(() => buildContentManagerJoinUri("", 8081)).toThrow(RangeError);
+    expect(() => buildContentManagerJoinUri("   ", 8081)).toThrow(RangeError);
     expect(() => buildContentManagerJoinUri("127.0.0.1", 0)).toThrow(RangeError);
     expect(() => buildContentManagerJoinUri("127.0.0.1", 70000)).toThrow(RangeError);
   });
 
-  it("generates server bundle files and client config via SimAdapter methods", () => {
+  it("generates server bundle files, round-robin slots, and honors trafficEnabled=false override", () => {
     const bundle = acAdapter.generateServerBundle?.({
       serverName: "Shutoko Night",
       trackSlug: "shutoko",
@@ -231,6 +318,34 @@ describe("Assetto Corsa adapter (full tier)", () => {
       "entry_list.ini",
       "extra_cfg.yml",
     ]);
+
+    const roundRobinBundle = acAdapter.generateServerBundle?.({
+      serverName: "Group GT3",
+      trackSlug: "monza",
+      carSlugs: ["ks_ferrari_488_gt3;evil", "ks_porsche_911_gt3_r_2016"],
+      maxClients: 5,
+      trafficEnabled: false,
+      trafficConfig: {
+        enabled: true,
+        lives: 3,
+        nearMissDistanceMeters: 2.8,
+        minSpeedKmh: 80,
+        nearMissCooldownMs: 1500,
+        comboDecayMs: 4000,
+        density: "medium",
+      },
+    });
+    expect(roundRobinBundle?.map((f) => f.path)).toEqual([
+      "server_cfg.ini",
+      "entry_list.ini",
+    ]);
+    const entryList = roundRobinBundle!.find((f) => f.path === "entry_list.ini")!.content;
+    for (let i = 0; i < 5; i++) {
+      expect(entryList).toContain(`[CAR_${i}]`);
+    }
+    expect(entryList).not.toContain("[CAR_5]");
+    expect(entryList).toContain("MODEL=ks_ferrari_488_gt3evil");
+    expect(entryList).not.toContain(";");
 
     const clientFiles = acAdapter.generateClientConfig?.({
       sim: "ac",
@@ -247,7 +362,7 @@ describe("Assetto Corsa adapter (full tier)", () => {
       carSlug: "ks_ferrari_488_gt3",
       sessionMode: "race_group",
       durationMinutes: 15,
-      serverHost: "10.0.0.5",
+      serverHost: "  10.0.0.5  ",
       httpPort: 8081,
       password: "open pit",
     });
@@ -261,6 +376,8 @@ describe("Assetto Corsa adapter (full tier)", () => {
       carSlug: "ks_ferrari_488_gt3",
       sessionMode: "practice",
       durationMinutes: 15,
+      serverHost: "   ",
+      httpPort: 8081,
     });
     expect(soloUri).toBe("steam://rungameid/244210");
   });

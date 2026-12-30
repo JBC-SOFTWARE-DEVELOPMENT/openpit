@@ -468,7 +468,7 @@ export function getTracksForSim(sim: SimId): TrackInfo[] {
     pitCount: track.pitCount,
     official: sim === "ac" ? track.official : track.slug !== "shutoko",
     layout: track.layout,
-    spline: track.spline,
+    spline: track.spline?.map((pt) => ({ x: pt.x, z: pt.z })),
     svgPath: track.svgPath,
   }));
 }

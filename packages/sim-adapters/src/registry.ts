@@ -23,6 +23,9 @@ const DEFAULT_ADAPTERS: readonly SimAdapter[] = [
   acEvoAdapter,
 ];
 
+const MAX_FALLBACK_CACHE_ENTRIES = 256;
+const MAX_CACHED_SLUG_LENGTH = 128;
+
 export class SimAdapterRegistry {
   private readonly adapters = new Map<SimId, SimAdapter>();
   private readonly tracksBySlug = new Map<string, CanonicalTrack>();
@@ -67,9 +70,21 @@ export class SimAdapterRegistry {
       return sampleSplinePoint(track, normalizedPos);
     }
     const key = slug.trim().toLowerCase();
+    if (key.length > MAX_CACHED_SLUG_LENGTH) {
+      return sampleSplinePoint(generateFallbackSpline(key).points, normalizedPos);
+    }
     let fallbackPoints = this.fallbackCache.get(key);
-    if (!fallbackPoints) {
+    if (fallbackPoints) {
+      this.fallbackCache.delete(key);
+      this.fallbackCache.set(key, fallbackPoints);
+    } else {
       fallbackPoints = generateFallbackSpline(key).points;
+      if (this.fallbackCache.size >= MAX_FALLBACK_CACHE_ENTRIES) {
+        const oldestKey = this.fallbackCache.keys().next().value;
+        if (oldestKey !== undefined) {
+          this.fallbackCache.delete(oldestKey);
+        }
+      }
       this.fallbackCache.set(key, fallbackPoints);
     }
     return sampleSplinePoint(fallbackPoints, normalizedPos);

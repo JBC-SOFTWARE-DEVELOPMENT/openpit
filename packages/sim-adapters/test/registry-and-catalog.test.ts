@@ -70,6 +70,42 @@ describe("SimAdapterRegistry", () => {
     expect(customA.y).toBeLessThanOrEqual(600);
     expect(Number.isFinite(customA.tangentRad)).toBe(true);
   });
+
+  it("caps fallbackCache at 256 LRU entries and skips caching slugs longer than 128 chars", () => {
+    const registry = new SimAdapterRegistry();
+    const internalCache = (registry as unknown as { fallbackCache: Map<string, unknown> })
+      .fallbackCache;
+
+    for (let i = 0; i < 300; i++) {
+      registry.sampleTrackPoint(`custom-track-${i}`, 0.25);
+    }
+    expect(internalCache.size).toBe(256);
+    expect(internalCache.has("custom-track-0")).toBe(false);
+    expect(internalCache.has("custom-track-299")).toBe(true);
+
+    // Touch oldest retained entry so it moves to MRU before inserting one more.
+    registry.sampleTrackPoint("custom-track-44", 0.5);
+    registry.sampleTrackPoint("custom-track-300", 0.5);
+    expect(internalCache.size).toBe(256);
+    expect(internalCache.has("custom-track-44")).toBe(true);
+    expect(internalCache.has("custom-track-45")).toBe(false);
+
+    const longSlug = "x".repeat(129);
+    const sample = registry.sampleTrackPoint(longSlug, 0.4);
+    expect(Number.isFinite(sample.x)).toBe(true);
+    expect(internalCache.has(longSlug)).toBe(false);
+    expect(internalCache.size).toBe(256);
+  });
+
+  it("clones spline arrays returned by getTracksForSim so mutations do not affect canonical tracks", () => {
+    const acAdapter = new SimAdapterRegistry().get("ac");
+    const tracks = acAdapter.getDefaultTracks();
+    const monza = tracks.find((t) => t.slug === "monza")!;
+    const originalX = CANONICAL_TRACKS.find((t) => t.slug === "monza")!.spline![0]!.x;
+
+    monza.spline![0]!.x = -999;
+    expect(CANONICAL_TRACKS.find((t) => t.slug === "monza")!.spline![0]!.x).toBe(originalX);
+  });
 });
 
 describe("Canonical track catalog & splines", () => {

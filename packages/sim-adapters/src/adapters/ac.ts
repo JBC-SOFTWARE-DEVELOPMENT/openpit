@@ -19,11 +19,34 @@ export function sanitizeIniValue(value: string): string {
   return value.replace(/[\r\n\x00-\x1f\x7f]/g, "");
 }
 
+function sanitizeCarSlug(value: string): string {
+  return sanitizeIniValue(value).replace(/;/g, "").trim();
+}
+
 function toInt(value: number | undefined, fallback: number): number {
   if (typeof value !== "number" || !Number.isFinite(value)) {
     return fallback;
   }
   return Math.trunc(value);
+}
+
+function validatePort(port: number, label = "port"): number {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new RangeError(`Invalid ${label}: ${port}`);
+  }
+  return port;
+}
+
+function resolvePort(port: number | undefined, fallback: number, label: string): number {
+  if (port === undefined) {
+    return fallback;
+  }
+  return validatePort(port, label);
+}
+
+function clampAssistMode(value: number | undefined, fallback: 0 | 1 | 2): 0 | 1 | 2 {
+  const raw = toInt(value, fallback);
+  return Math.min(2, Math.max(0, raw)) as 0 | 1 | 2;
 }
 
 function toBoolInt(value: boolean | undefined, fallback: boolean): number {
@@ -48,10 +71,10 @@ function formatIni(sections: Array<[string, Array<[string, string | number]>]>):
 
 export function generateAcServerCfgIni(config: ServerBundleConfig): string {
   const cars = config.carSlugs
-    .map((slug) => sanitizeIniValue(slug).trim())
+    .map(sanitizeCarSlug)
     .filter((slug) => slug.length > 0);
-  const absAllowed = config.absAllowed ?? 2;
-  const tcAllowed = config.tcAllowed ?? 2;
+  const absAllowed = clampAssistMode(config.absAllowed, 2);
+  const tcAllowed = clampAssistMode(config.tcAllowed, 2);
 
   return formatIni([
     [
@@ -64,9 +87,9 @@ export function generateAcServerCfgIni(config: ServerBundleConfig): string {
         ["SUN_ANGLE", 48],
         ["PASSWORD", config.password ?? ""],
         ["ADMIN_PASSWORD", config.adminPassword ?? ""],
-        ["UDP_PORT", toInt(config.udpPort, 9600)],
-        ["TCP_PORT", toInt(config.tcpPort, 9600)],
-        ["HTTP_PORT", toInt(config.httpPort, 8081)],
+        ["UDP_PORT", resolvePort(config.udpPort, 9600, "UDP port")],
+        ["TCP_PORT", resolvePort(config.tcpPort, 9600, "TCP port")],
+        ["HTTP_PORT", resolvePort(config.httpPort, 8081, "HTTP port")],
         ["MAX_CLIENTS", Math.max(1, toInt(config.maxClients, 12))],
         ["REGISTER_TO_LOBBY", toBoolInt(config.registerToLobby, false)],
         ["PICKUP_MODE_ENABLED", 1],
@@ -100,7 +123,7 @@ export function generateAcServerCfgIni(config: ServerBundleConfig): string {
         ["RACE_PIT_WINDOW_END", 0],
         ["REVERSED_GRID_RACE_POSITIONS", 0],
         ["NUM_THREADS", 2],
-        ["UDP_PLUGIN_LOCAL_PORT", toInt(config.pluginLocalPort, 9996)],
+        ["UDP_PLUGIN_LOCAL_PORT", resolvePort(config.pluginLocalPort, 9996, "UDP plugin local port")],
         ["UDP_PLUGIN_ADDRESS", config.pluginAddress ?? "127.0.0.1:9997"],
         ["WELCOME_MESSAGE", ""],
       ],
@@ -215,7 +238,9 @@ const TRAFFIC_DENSITY_PRESETS: Record<
 export function generateAssettoServerExtraCfgYml(config: ServerBundleConfig): string {
   const enableTraffic = config.trafficEnabled ?? config.trafficConfig?.enabled ?? true;
   const density = config.trafficConfig?.density ?? "medium";
-  const preset = TRAFFIC_DENSITY_PRESETS[density];
+  const preset = Object.hasOwn(TRAFFIC_DENSITY_PRESETS, density)
+    ? TRAFFIC_DENSITY_PRESETS[density]
+    : TRAFFIC_DENSITY_PRESETS.medium;
   const forceHttps = config.forceHttps ?? false;
 
   const lines = [
@@ -271,7 +296,8 @@ function resolveAcSpawnSet(mode: LaunchRequest["sessionMode"]): string {
 }
 
 export function generateAcRaceIni(req: LaunchRequest): string {
-  const isRemote = Boolean(req.serverHost);
+  const serverHost = req.serverHost?.trim() ?? "";
+  const isRemote = serverHost.length > 0;
   const assistsEnabled = req.assistsAllowed ?? true;
   const aiCount = req.sessionMode === "race_ai" ? Math.max(1, toInt(req.aiOpponents, 7)) : 0;
 
@@ -281,9 +307,9 @@ export function generateAcRaceIni(req: LaunchRequest): string {
       "REMOTE",
       [
         ["ACTIVE", isRemote ? 1 : 0],
-        ["SERVER_IP", req.serverHost ?? ""],
-        ["SERVER_PORT", isRemote ? toInt(req.udpPort ?? req.tcpPort, 9600) : 0],
-        ["SERVER_HTTP_PORT", isRemote ? toInt(req.httpPort, 8081) : 0],
+        ["SERVER_IP", serverHost],
+        ["SERVER_PORT", isRemote ? resolvePort(req.udpPort ?? req.tcpPort, 9600, "server port") : 0],
+        ["SERVER_HTTP_PORT", isRemote ? resolvePort(req.httpPort, 8081, "HTTP port") : 0],
         ["NAME", req.driverName ?? "OpenPit Driver"],
         ["TEAM", ""],
         ["GUID", ""],
@@ -372,10 +398,11 @@ export function buildContentManagerJoinUri(
   httpPort: number,
   password?: string,
 ): string {
-  if (!Number.isInteger(httpPort) || httpPort < 1 || httpPort > 65535) {
-    throw new RangeError(`Invalid HTTP port: ${httpPort}`);
-  }
+  validatePort(httpPort, "HTTP port");
   const cleanHost = host.trim();
+  if (cleanHost.length === 0) {
+    throw new RangeError("Host must not be empty");
+  }
   const base = `acmanager://race/online/join?ip=${encodeURIComponent(cleanHost)}&httpPort=${encodeURIComponent(String(httpPort))}`;
   if (password !== undefined && password.length > 0) {
     return `${base}&password=${encodeURIComponent(password)}`;
@@ -403,8 +430,9 @@ export const acAdapter: SimAdapter = {
   tier: "full",
   capabilities: AC_CAPABILITIES,
   buildLaunchUri(req: LaunchRequest): string {
-    if (req.serverHost && req.httpPort) {
-      return buildContentManagerJoinUri(req.serverHost, req.httpPort, req.password);
+    const serverHost = req.serverHost?.trim();
+    if (serverHost && req.httpPort !== undefined) {
+      return buildContentManagerJoinUri(serverHost, req.httpPort, req.password);
     }
     return `steam://rungameid/${AC_STEAM_APP_ID}`;
   },
@@ -418,9 +446,17 @@ export const acAdapter: SimAdapter = {
     ];
   },
   generateServerBundle(req: ServerBundleConfig): GeneratedFile[] {
+    const sanitizedCars = req.carSlugs
+      .map(sanitizeCarSlug)
+      .filter((slug) => slug.length > 0);
+    const slotCount = Math.max(1, toInt(req.maxClients, 12));
     const entries: ServerEntry[] =
       req.entries ??
-      req.carSlugs.slice(0, req.maxClients).map((model) => ({ model }));
+      (sanitizedCars.length === 0
+        ? []
+        : Array.from({ length: slotCount }, (_, i) => ({
+            model: sanitizedCars[i % sanitizedCars.length]!,
+          })));
 
     const files: GeneratedFile[] = [
       {
@@ -435,7 +471,7 @@ export const acAdapter: SimAdapter = {
       },
     ];
 
-    if (req.trafficEnabled || req.trafficConfig?.enabled) {
+    if (req.trafficEnabled ?? req.trafficConfig?.enabled ?? false) {
       files.push({
         path: "extra_cfg.yml",
         content: generateAssettoServerExtraCfgYml(req),

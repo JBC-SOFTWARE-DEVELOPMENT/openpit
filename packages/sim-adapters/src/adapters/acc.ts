@@ -23,6 +23,9 @@ export function generateAccBroadcastingJson(
   password: string,
   commandPassword = "",
 ): string {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new RangeError(`Invalid broadcasting UDP port: ${port}`);
+  }
   // Kunos ACC's public broadcasting.json format spells this key "updListenerPort".
   return `${JSON.stringify(
     {

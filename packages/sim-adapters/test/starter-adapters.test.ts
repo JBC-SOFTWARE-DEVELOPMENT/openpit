@@ -33,6 +33,8 @@ describe("Starter sim adapters", () => {
       updListenerPort: 9000,
       connectionPassword: "secret",
     });
+    expect(() => generateAccBroadcastingJson(0, "secret")).toThrow(RangeError);
+    expect(() => generateAccBroadcastingJson(65536, "secret")).toThrow(RangeError);
 
     const event = JSON.parse(
       generateAccEventJson({
