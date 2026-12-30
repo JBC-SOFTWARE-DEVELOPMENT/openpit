@@ -1,0 +1,35 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+build/
+coverage/
+*.tsbuildinfo
+
+# Go binaries
+apps/rig-agent/bin/
+*.exe
+*.test
+
+# Databases & runtime data
+*.db
+*.db-wal
+*.db-shm
+data/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Superpowers scratch / SDD state
+.superpowers/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
