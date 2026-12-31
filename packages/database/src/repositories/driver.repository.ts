@@ -1,3 +1,7 @@
+/**
+ * Copyright (c) 2026 JBC Software Development LLC & OpenPit Contributors
+ * SPDX-License-Identifier: MIT
+ */
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { toPublicDriver, type PublicDriver } from "@openpit/protocol";
 import { serializeCsv } from "../csv.js";

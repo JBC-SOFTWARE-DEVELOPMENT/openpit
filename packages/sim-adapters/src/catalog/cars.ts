@@ -1,3 +1,7 @@
+/**
+ * Copyright (c) 2026 JBC Software Development LLC & OpenPit Contributors
+ * SPDX-License-Identifier: MIT
+ */
 import { CarInfoSchema } from "@openpit/protocol";
 import type { CarInfo, SimId } from "@openpit/protocol";
 

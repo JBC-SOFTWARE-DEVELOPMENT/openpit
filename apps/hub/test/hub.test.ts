@@ -764,6 +764,27 @@ describe("OpenLaps Hub (@openpit/hub)", () => {
     });
     expect(badClaim.statusCode).toBe(401);
 
+    // Brand-new passport with 0 venue links MUST fail closed (403 PASSPORT_NOT_LINKED) until claimed
+    const unclaimedRes = await signedIngest(
+      hub,
+      vMiami.slug,
+      vMiami.sharedSecret,
+      buildUpsertEnvelope({
+        venueSlug: vMiami.slug,
+        lapId: "m-unclaimed-0",
+        driverPublicId: "miami_drv_1",
+        passportId: passport.passportId,
+        driverHandle: "globalace",
+        sim: "ac",
+        trackSlug: "monza",
+        carSlug: "ks_ferrari_488_gt3",
+        lapTimeMs: 105_000,
+      }),
+      nowSec,
+    );
+    expect(unclaimedRes.statusCode).toBe(403);
+    expect(unclaimedRes.json().code).toBe("PASSPORT_NOT_LINKED");
+
     // Claim with valid code for miami-gp creates venue attestation
     const goodClaimMiami = await hub.app.inject({
       method: "POST",

@@ -56,22 +56,17 @@ function assertPassportLinkedForVenue(
     throw new HubError("UNKNOWN_PASSPORT", `Passport "${passportId}" does not exist`, 400);
   }
 
-  const linkCountRow = db
-    .prepare("SELECT COUNT(*) AS count FROM passport_venue_links WHERE passport_id = ?")
-    .get(passportId) as { count: number };
-  if (Number(linkCountRow.count) > 0) {
-    const venueLink = db
-      .prepare(
-        "SELECT 1 FROM passport_venue_links WHERE passport_id = ? AND venue_slug = ?",
-      )
-      .get(passportId, venueSlug);
-    if (!venueLink) {
-      throw new HubError(
-        "PASSPORT_NOT_LINKED",
-        `Passport "${passportId}" has not been claimed for venue "${venueSlug}"`,
-        403,
-      );
-    }
+  const venueLink = db
+    .prepare(
+      "SELECT 1 FROM passport_venue_links WHERE passport_id = ? AND venue_slug = ?",
+    )
+    .get(passportId, venueSlug);
+  if (!venueLink) {
+    throw new HubError(
+      "PASSPORT_NOT_LINKED",
+      `Passport "${passportId}" has not been claimed for venue "${venueSlug}"`,
+      403,
+    );
   }
 }
 

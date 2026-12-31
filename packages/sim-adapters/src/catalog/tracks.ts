@@ -1,3 +1,7 @@
+/**
+ * Copyright (c) 2026 JBC Software Development LLC & OpenPit Contributors
+ * SPDX-License-Identifier: MIT
+ */
 import { TrackInfoSchema } from "@openpit/protocol";
 import type { SimId, TrackInfo } from "@openpit/protocol";
 import type { CanonicalTrack, TrackSplineSample } from "../types.js";

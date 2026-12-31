@@ -154,8 +154,8 @@ export function resolveAuthFromRequest(
       };
     }
 
-    // Allow rig agents to authenticate via Authorization: Bearer <rigToken> (not X-API-Key).
-    if (!apiKeyHeader && bearerToken) {
+    // Allow rig agents and rig cockpit WebSockets to authenticate via Authorization: Bearer or WS queryToken (not X-API-Key).
+    if (!apiKeyHeader && (bearerToken || params.queryToken?.trim())) {
       const rig = repos.rigs.getRigByTokenHash(tokenHash);
       if (rig) {
         return {

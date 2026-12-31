@@ -195,6 +195,7 @@ describe("ContentSyncer LocalContentSyncStub", () => {
     const plan = syncer.planDeltaSync(diff, { chunkSizeBytes: 4 });
     expect(plan.totalTransferBytes).toBe(13);
     expect(plan.deletePaths).toEqual(["apps/python/old_app/old.py"]);
+    expect(plan.deleteTargets).toEqual([{ category: "app", path: "apps/python/old_app/old.py" }]);
     expect(plan.chunks).toHaveLength(4); // 10 bytes => 4+4+2, 3 bytes => 3
 
     const firstChunk = plan.chunks.find((c) => c.path === "content/cars/gt3/data.acd" && c.index === 0)!;
@@ -320,6 +321,12 @@ describe("RecapRenderer FfmpegRecapQueueStub", () => {
     expect(job.durationMs).toBe(30_000);
     expect(iface.getJob(job.id)?.id).toBe(job.id);
     expect(iface.listJobs({ status: "queued" })).toHaveLength(1);
+
+    // Invalid progressPct must NOT mutate job status before throwing
+    expect(() => renderer.advanceJob(job.id, "rendering", { progressPct: Number.NaN })).toThrow(
+      /finite/i,
+    );
+    expect(iface.getJob(job.id)?.status).toBe("queued");
 
     const rendering = renderer.advanceJob(job.id, "rendering", { progressPct: 40 });
     expect(rendering.status).toBe("rendering");

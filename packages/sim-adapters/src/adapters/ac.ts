@@ -1,3 +1,7 @@
+/**
+ * Copyright (c) 2026 JBC Software Development LLC & OpenPit Contributors
+ * SPDX-License-Identifier: MIT
+ */
 import { SimCapabilitiesSchema } from "@openpit/protocol";
 import type { TrafficConfig } from "@openpit/protocol";
 import { getCarsForSim } from "../catalog/cars.js";

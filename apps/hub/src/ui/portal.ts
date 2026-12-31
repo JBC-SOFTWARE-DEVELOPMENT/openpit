@@ -454,7 +454,8 @@ export const HUB_PORTAL_HTML = `<!doctype html>
           <form id="claimPassportForm" class="form-stack">
             <div class="field"><label for="clHandle">Handle</label><input id="clHandle" required placeholder="lowercase_handle" /></div>
             <div class="field"><label for="clCode">Claim Code</label><input id="clCode" required placeholder="OP-XXXX-XXXX-XXXX" /></div>
-            <button type="submit" class="btn">Verify Claim Code</button>
+            <div class="field"><label for="clVenue">Venue Slug (to link venue)</label><input id="clVenue" placeholder="miami-sim-gp" /></div>
+            <button type="submit" class="btn">Verify &amp; Link Venue</button>
           </form>
           <div id="claimPassportOut"></div>
         </div>
@@ -1128,15 +1129,19 @@ export const HUB_PORTAL_HTML = `<!doctype html>
         ev.preventDefault();
         const out = document.getElementById("claimPassportOut");
         try {
+          const payload = {
+            handle: document.getElementById("clHandle").value.trim(),
+            claimCode: document.getElementById("clCode").value.trim(),
+          };
+          const venueSlug = document.getElementById("clVenue").value.trim();
+          if (venueSlug) payload.venueSlug = venueSlug;
           const res = await api("/api/v1/passports/claim", {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({
-              handle: document.getElementById("clHandle").value.trim(),
-              claimCode: document.getElementById("clCode").value.trim(),
-            }),
+            body: JSON.stringify(payload),
           });
-          showStatus(out, "Verified! Passport ID: " + res.passport.passportId, true);
+          const linkedNote = res.linkedVenueSlug ? " (linked to venue " + res.linkedVenueSlug + ")" : "";
+          showStatus(out, "Verified! Passport ID: " + res.passport.passportId + linkedNote, true);
         } catch (err) {
           showStatus(out, err.message, false);
         }

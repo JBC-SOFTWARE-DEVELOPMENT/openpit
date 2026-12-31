@@ -43,6 +43,7 @@ interface LiveClient {
   sessionId: string | null;
   zone: string | null;
   isStaff: boolean;
+  rigId: string | null;
 }
 
 export interface WsHubHandlers {
@@ -61,6 +62,7 @@ export interface LiveBroadcastMeta {
 function getMessageChannel(msg: LiveBroadcastMessage): LiveChannel {
   switch (msg.type) {
     case "rig.updated":
+    case "rig.input_nav":
       return "rigs";
     case "telemetry.batch":
       return "telemetry";
@@ -240,6 +242,7 @@ export class WsHub {
           sessionId,
           zone,
           isStaff: isStaffAuth(auth),
+          rigId: auth.kind === "rig" ? (auth.rigId ?? null) : null,
         };
 
         this.liveClients.add(client);
@@ -263,16 +266,31 @@ export class WsHub {
   }
 
   disconnectRig(rigId: string, code = 4401, reason = "token_revoked"): boolean {
+    let disconnected = false;
     const socket = this.rigSockets.get(rigId);
-    if (!socket) return false;
-    this.rigSockets.delete(rigId);
-    try {
-      socket.close(code, reason);
-    } catch {
-      // ignore close errors during revocation
+    if (socket) {
+      this.rigSockets.delete(rigId);
+      try {
+        socket.close(code, reason);
+      } catch {
+        // ignore close errors during revocation
+      }
+      this.handlers.onRigDisconnected?.(rigId);
+      disconnected = true;
     }
-    this.handlers.onRigDisconnected?.(rigId);
-    return true;
+
+    for (const client of [...this.liveClients]) {
+      if (client.rigId !== rigId) continue;
+      this.liveClients.delete(client);
+      try {
+        client.socket.close(code, reason);
+      } catch {
+        // ignore close errors during revocation
+      }
+      disconnected = true;
+    }
+
+    return disconnected;
   }
 
   isRigConnected(rigId: string): boolean {
@@ -305,10 +323,15 @@ export class WsHub {
         continue;
       }
 
+      if (msg.type === "rig.input_nav" && !client.isStaff && client.rigId !== msg.rigId) {
+        continue;
+      }
+
       if (client.sessionId) {
         if (msg.type === "lap.completed" && msg.lap.sessionId !== client.sessionId) continue;
         if (msg.type === "traffic.updated" && msg.event.sessionId !== client.sessionId) continue;
         if (msg.type === "incident.recorded" && msg.incident.sessionId !== client.sessionId) continue;
+        if (msg.type === "rig.input_nav" && meta?.sessionId !== client.sessionId) continue;
         if (
           msg.type === "rig.updated" &&
           msg.rig.activeSessionId !== client.sessionId &&

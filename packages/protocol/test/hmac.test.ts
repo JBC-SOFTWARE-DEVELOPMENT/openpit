@@ -1,3 +1,7 @@
+/**
+ * Copyright (c) 2026 JBC Software Development LLC & OpenPit Contributors
+ * SPDX-License-Identifier: MIT
+ */
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { signFederationPayload, verifyFederationPayload } from "../src/hmac.js";

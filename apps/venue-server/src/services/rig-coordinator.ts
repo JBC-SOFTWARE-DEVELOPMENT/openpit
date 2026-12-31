@@ -1244,6 +1244,16 @@ export class RigCoordinator {
 
       case "rig.input_nav": {
         this.repos.rigs.updateRig(rigId, { lastSeenAt: nowIso });
+        this.wsHub.broadcastLive(
+          {
+            type: "rig.input_nav",
+            rigId,
+            action: msg.action,
+            ...(msg.source !== undefined ? { source: msg.source } : {}),
+            timestampMs: msg.timestampMs,
+          },
+          { sessionId: rig.activeSessionId, zone: rig.zone },
+        );
         break;
       }
     }

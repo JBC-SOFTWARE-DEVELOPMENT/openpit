@@ -1,3 +1,7 @@
+/**
+ * Copyright (c) 2026 JBC Software Development LLC & OpenPit Contributors
+ * SPDX-License-Identifier: MIT
+ */
 import type { SimCapabilities, SimId } from "@openpit/protocol";
 import { acEvoAdapter } from "./adapters/ac-evo.js";
 import { acAdapter } from "./adapters/ac.js";

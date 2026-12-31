@@ -2,7 +2,7 @@
  * Copyright (c) 2026 JBC Software Development LLC & OpenPit Contributors
  * SPDX-License-Identifier: MIT
  */
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { BrowserRouter, Link, Route, Routes } from "react-router-dom";
 import {
   Flag,
@@ -17,24 +17,71 @@ import { ToastProvider, useVenue, VenueProvider } from "./lib/context.js";
 import type { AuthStatusResponse } from "./lib/types.js";
 import { isHexColor, safeAssetUrl } from "./lib/validation.js";
 import { LoadingState } from "./components/ui.js";
-import { AdminLayout } from "./pages/admin/AdminLayout.js";
-import { CompetitionsPage } from "./pages/admin/CompetitionsPage.js";
-import { ControlRoomPage } from "./pages/admin/ControlRoomPage.js";
-import { DriversPage } from "./pages/admin/DriversPage.js";
-import { GroupsPage } from "./pages/admin/GroupsPage.js";
-import { LapEditorPage } from "./pages/admin/LapEditorPage.js";
-import { LeaderboardsPage } from "./pages/admin/LeaderboardsPage.js";
-import { LoginPage } from "./pages/admin/LoginPage.js";
-import { OpenTrackPage } from "./pages/admin/OpenTrackPage.js";
-import { SettingsPage } from "./pages/admin/SettingsPage.js";
-import { SetupPage } from "./pages/admin/SetupPage.js";
-import { KioskPage } from "./pages/kiosk/KioskPage.js";
-import { DriverProfilePage } from "./pages/public/DriverProfilePage.js";
-import { PublicLeaderboardsPage } from "./pages/public/PublicLeaderboardsPage.js";
-import { RegisterPage } from "./pages/public/RegisterPage.js";
-import { RigLauncherPage } from "./pages/rig/RigLauncherPage.js";
-import { LeaderboardTvPage } from "./pages/tv/LeaderboardTvPage.js";
-import { LiveTrackTvPage } from "./pages/tv/LiveTrackTvPage.js";
+
+const AdminLayout = lazy(() =>
+  import("./pages/admin/AdminLayout.js").then((m) => ({ default: m.AdminLayout })),
+);
+const CompetitionsPage = lazy(() =>
+  import("./pages/admin/CompetitionsPage.js").then((m) => ({ default: m.CompetitionsPage })),
+);
+const ControlRoomPage = lazy(() =>
+  import("./pages/admin/ControlRoomPage.js").then((m) => ({ default: m.ControlRoomPage })),
+);
+const DriversPage = lazy(() =>
+  import("./pages/admin/DriversPage.js").then((m) => ({ default: m.DriversPage })),
+);
+const GroupsPage = lazy(() =>
+  import("./pages/admin/GroupsPage.js").then((m) => ({ default: m.GroupsPage })),
+);
+const LapEditorPage = lazy(() =>
+  import("./pages/admin/LapEditorPage.js").then((m) => ({ default: m.LapEditorPage })),
+);
+const LeaderboardsPage = lazy(() =>
+  import("./pages/admin/LeaderboardsPage.js").then((m) => ({ default: m.LeaderboardsPage })),
+);
+const LoginPage = lazy(() =>
+  import("./pages/admin/LoginPage.js").then((m) => ({ default: m.LoginPage })),
+);
+const OpenTrackPage = lazy(() =>
+  import("./pages/admin/OpenTrackPage.js").then((m) => ({ default: m.OpenTrackPage })),
+);
+const SettingsPage = lazy(() =>
+  import("./pages/admin/SettingsPage.js").then((m) => ({ default: m.SettingsPage })),
+);
+const SetupPage = lazy(() =>
+  import("./pages/admin/SetupPage.js").then((m) => ({ default: m.SetupPage })),
+);
+const KioskPage = lazy(() =>
+  import("./pages/kiosk/KioskPage.js").then((m) => ({ default: m.KioskPage })),
+);
+const DriverProfilePage = lazy(() =>
+  import("./pages/public/DriverProfilePage.js").then((m) => ({ default: m.DriverProfilePage })),
+);
+const PublicLeaderboardsPage = lazy(() =>
+  import("./pages/public/PublicLeaderboardsPage.js").then((m) => ({
+    default: m.PublicLeaderboardsPage,
+  })),
+);
+const RegisterPage = lazy(() =>
+  import("./pages/public/RegisterPage.js").then((m) => ({ default: m.RegisterPage })),
+);
+const RigLauncherPage = lazy(() =>
+  import("./pages/rig/RigLauncherPage.js").then((m) => ({ default: m.RigLauncherPage })),
+);
+const LeaderboardTvPage = lazy(() =>
+  import("./pages/tv/LeaderboardTvPage.js").then((m) => ({ default: m.LeaderboardTvPage })),
+);
+const LiveTrackTvPage = lazy(() =>
+  import("./pages/tv/LiveTrackTvPage.js").then((m) => ({ default: m.LiveTrackTvPage })),
+);
+
+function RouteLoadingFallback() {
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-[#0a0c10]">
+      <LoadingState label="Loading OpenPit..." />
+    </div>
+  );
+}
 
 function AdminGate() {
   const [status, setStatus] = useState<AuthStatusResponse | null>(null);
@@ -193,29 +240,31 @@ export function App() {
     <BrowserRouter>
       <ToastProvider>
         <VenueProvider>
-          <Routes>
-            <Route path="/" element={<LandingHubPage />} />
+          <Suspense fallback={<RouteLoadingFallback />}>
+            <Routes>
+              <Route path="/" element={<LandingHubPage />} />
 
-            <Route path="/admin" element={<AdminGate />}>
-              <Route index element={<ControlRoomPage />} />
-              <Route path="open-track" element={<OpenTrackPage />} />
-              <Route path="groups" element={<GroupsPage />} />
-              <Route path="competitions" element={<CompetitionsPage />} />
-              <Route path="laps" element={<LapEditorPage />} />
-              <Route path="leaderboards" element={<LeaderboardsPage />} />
-              <Route path="drivers" element={<DriversPage />} />
-              <Route path="settings" element={<SettingsPage />} />
-            </Route>
+              <Route path="/admin" element={<AdminGate />}>
+                <Route index element={<ControlRoomPage />} />
+                <Route path="open-track" element={<OpenTrackPage />} />
+                <Route path="groups" element={<GroupsPage />} />
+                <Route path="competitions" element={<CompetitionsPage />} />
+                <Route path="laps" element={<LapEditorPage />} />
+                <Route path="leaderboards" element={<LeaderboardsPage />} />
+                <Route path="drivers" element={<DriversPage />} />
+                <Route path="settings" element={<SettingsPage />} />
+              </Route>
 
-            <Route path="/kiosk" element={<KioskPage />} />
+              <Route path="/kiosk" element={<KioskPage />} />
 
-            <Route path="/tv/board/:slug" element={<LeaderboardTvPage />} />
-            <Route path="/tv/live" element={<LiveTrackTvPage />} />
-            <Route path="/rig/:rigId" element={<RigLauncherPage />} />
-            <Route path="/register/:slug" element={<RegisterPage />} />
-            <Route path="/drivers/:id" element={<DriverProfilePage />} />
-            <Route path="/leaderboards" element={<PublicLeaderboardsPage />} />
-          </Routes>
+              <Route path="/tv/board/:slug" element={<LeaderboardTvPage />} />
+              <Route path="/tv/live" element={<LiveTrackTvPage />} />
+              <Route path="/rig/:rigId" element={<RigLauncherPage />} />
+              <Route path="/register/:slug" element={<RegisterPage />} />
+              <Route path="/drivers/:id" element={<DriverProfilePage />} />
+              <Route path="/leaderboards" element={<PublicLeaderboardsPage />} />
+            </Routes>
+          </Suspense>
         </VenueProvider>
       </ToastProvider>
     </BrowserRouter>

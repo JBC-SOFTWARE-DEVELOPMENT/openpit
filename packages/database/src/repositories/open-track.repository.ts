@@ -1,3 +1,7 @@
+/**
+ * Copyright (c) 2026 JBC Software Development LLC & OpenPit Contributors
+ * SPDX-License-Identifier: MIT
+ */
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import type { SimId } from "@openpit/protocol";
 import {

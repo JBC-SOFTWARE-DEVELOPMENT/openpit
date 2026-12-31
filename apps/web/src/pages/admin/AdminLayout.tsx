@@ -2,7 +2,7 @@
  * Copyright (c) 2026 JBC Software Development LLC & OpenPit Contributors
  * SPDX-License-Identifier: MIT
  */
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { NavLink, Outlet } from "react-router-dom";
 import {
   Activity,
@@ -21,6 +21,7 @@ import {
   Users,
   X,
 } from "lucide-react";
+import { LoadingState } from "../../components/ui.js";
 import { api } from "../../lib/api.js";
 import { useVenue } from "../../lib/context.js";
 import type { SafeAdminUser } from "../../lib/types.js";
@@ -227,7 +228,9 @@ export function AdminLayout({
         </header>
 
         <main className="flex-1 p-4 lg:p-6">
-          <Outlet context={{ stream }} />
+          <Suspense fallback={<LoadingState label="Loading view..." />}>
+            <Outlet context={{ stream }} />
+          </Suspense>
         </main>
       </div>
     </div>

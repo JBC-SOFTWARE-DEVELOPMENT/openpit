@@ -1,3 +1,7 @@
+/**
+ * Copyright (c) 2026 JBC Software Development LLC & OpenPit Contributors
+ * SPDX-License-Identifier: MIT
+ */
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 const SHA256_HEX_REGEX = /^[0-9a-f]{64}$/i;

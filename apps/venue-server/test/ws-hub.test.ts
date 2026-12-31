@@ -485,4 +485,105 @@ describe("WsHub /ws/rig and /ws/live", () => {
     s2LiveWs.close();
     allStaffWs.close();
   });
+
+  it("relays rig.input_nav from /ws/rig to owning rig and staff /ws/live sockets only", async () => {
+    server = await createVenueServer({ dbPath: ":memory:" });
+    const address = await server.app.listen({ port: 0, host: "127.0.0.1" });
+    const wsBase = address.replace(/^http/, "ws");
+
+    const setupRes = await server.app.inject({
+      method: "POST",
+      url: "/api/v1/auth/setup",
+      payload: { username: "admin", password: "StrongPassword123!" },
+    });
+    const adminCookie = String(setupRes.headers["set-cookie"]).split(";")[0]!;
+
+    const r1 = await server.app.inject({
+      method: "POST",
+      url: "/api/v1/rigs",
+      headers: { cookie: adminCookie },
+      payload: { id: "rig-1", name: "Rig 1", zone: "main" },
+    });
+    const rig1Token = (r1.json() as { rigToken: string }).rigToken;
+
+    const r2 = await server.app.inject({
+      method: "POST",
+      url: "/api/v1/rigs",
+      headers: { cookie: adminCookie },
+      payload: { id: "rig-2", name: "Rig 2", zone: "main" },
+    });
+    const rig2Token = (r2.json() as { rigToken: string }).rigToken;
+
+    const publicLiveWs = new WebSocket(`${wsBase}/ws/live?channel=all`);
+    const rig1LiveWs = new WebSocket(`${wsBase}/ws/live?channel=all&token=${encodeURIComponent(rig1Token)}`);
+    const rig2LiveWs = new WebSocket(`${wsBase}/ws/live?channel=all&token=${encodeURIComponent(rig2Token)}`);
+    const staffLiveWs = new WebSocket(`${wsBase}/ws/live?channel=all`, {
+      headers: { cookie: adminCookie },
+    });
+    const otherSessionStaffWs = new WebSocket(`${wsBase}/ws/live?channel=all&sessionId=other-session`, {
+      headers: { cookie: adminCookie },
+    });
+    const rig1AgentWs = new WebSocket(`${wsBase}/ws/rig`, {
+      headers: { "x-rig-token": rig1Token },
+    });
+
+    const publicMsgs: Array<Record<string, unknown>> = [];
+    const rig1Msgs: Array<Record<string, unknown>> = [];
+    const rig2Msgs: Array<Record<string, unknown>> = [];
+    const staffMsgs: Array<Record<string, unknown>> = [];
+    const otherSessionStaffMsgs: Array<Record<string, unknown>> = [];
+
+    publicLiveWs.on("message", (d) => publicMsgs.push(JSON.parse(String(d)) as Record<string, unknown>));
+    rig1LiveWs.on("message", (d) => rig1Msgs.push(JSON.parse(String(d)) as Record<string, unknown>));
+    rig2LiveWs.on("message", (d) => rig2Msgs.push(JSON.parse(String(d)) as Record<string, unknown>));
+    staffLiveWs.on("message", (d) => staffMsgs.push(JSON.parse(String(d)) as Record<string, unknown>));
+    otherSessionStaffWs.on("message", (d) =>
+      otherSessionStaffMsgs.push(JSON.parse(String(d)) as Record<string, unknown>),
+    );
+
+    await Promise.all([
+      waitForOpen(publicLiveWs),
+      waitForOpen(rig1LiveWs),
+      waitForOpen(rig2LiveWs),
+      waitForOpen(staffLiveWs),
+      waitForOpen(otherSessionStaffWs),
+      waitForOpen(rig1AgentWs),
+    ]);
+
+    rig1AgentWs.send(
+      JSON.stringify({
+        type: "rig.input_nav",
+        rigId: "rig-1",
+        action: "confirm",
+        source: "wheel_dpad",
+        timestampMs: 12345,
+      }),
+    );
+
+    await new Promise((r) => setTimeout(r, 120));
+
+    expect(rig1Msgs.some((m) => m.type === "rig.input_nav" && m.rigId === "rig-1" && m.action === "confirm")).toBe(true);
+    expect(staffMsgs.some((m) => m.type === "rig.input_nav" && m.rigId === "rig-1" && m.action === "confirm")).toBe(true);
+    expect(publicMsgs.some((m) => m.type === "rig.input_nav")).toBe(false);
+    expect(rig2Msgs.some((m) => m.type === "rig.input_nav")).toBe(false);
+    expect(otherSessionStaffMsgs.some((m) => m.type === "rig.input_nav")).toBe(false);
+
+    // Rotating rig-1's token must ALSO close its authenticated /ws/live socket with 4401
+    const rig1LiveClosed = new Promise<number>((resolve) => {
+      rig1LiveWs.once("close", (code) => resolve(code));
+    });
+    const rotateRes = await server.app.inject({
+      method: "POST",
+      url: "/api/v1/rigs/rig-1/rotate-token",
+      headers: { cookie: adminCookie },
+    });
+    expect(rotateRes.statusCode).toBe(200);
+    expect(await rig1LiveClosed).toBe(4401);
+
+    publicLiveWs.close();
+    rig2LiveWs.close();
+    staffLiveWs.close();
+    otherSessionStaffWs.close();
+    rig1AgentWs.close();
+  });
 });

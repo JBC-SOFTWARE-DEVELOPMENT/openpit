@@ -1,3 +1,7 @@
+/**
+ * Copyright (c) 2026 JBC Software Development LLC & OpenPit Contributors
+ * SPDX-License-Identifier: MIT
+ */
 export const MIGRATION_001_NAME = "001_initial_venue";
 export const MIGRATION_001_VERSION = 1;
 

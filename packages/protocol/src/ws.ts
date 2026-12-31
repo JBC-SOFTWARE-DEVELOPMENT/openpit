@@ -1,3 +1,7 @@
+/**
+ * Copyright (c) 2026 JBC Software Development LLC & OpenPit Contributors
+ * SPDX-License-Identifier: MIT
+ */
 import { z } from "zod";
 import { RigStatus, SessionMode, TrafficConfigSchema } from "./common.js";
 import { PublicDriverSchema } from "./drivers.js";
@@ -182,6 +186,13 @@ export const LiveBroadcastMessageSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("incident.recorded"),
     incident: IncidentEventSchema,
+  }),
+  z.object({
+    type: z.literal("rig.input_nav"),
+    rigId: z.string().min(1),
+    action: z.enum(["up", "down", "left", "right", "confirm", "back", "menu"]),
+    source: z.string().optional(),
+    timestampMs: z.number().nonnegative(),
   }),
 ]);
 export type LiveBroadcastMessage = z.infer<typeof LiveBroadcastMessageSchema>;

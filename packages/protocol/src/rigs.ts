@@ -1,3 +1,7 @@
+/**
+ * Copyright (c) 2026 JBC Software Development LLC & OpenPit Contributors
+ * SPDX-License-Identifier: MIT
+ */
 import { z } from "zod";
 import { RigStatus, SessionMode, TrafficConfigSchema } from "./common.js";
 import { SimId } from "./sims.js";

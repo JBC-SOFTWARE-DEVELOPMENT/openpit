@@ -62,11 +62,17 @@ export interface DeltaSyncChunk {
   expectedSha256?: string;
 }
 
+export interface DeltaDeleteTarget {
+  category: ContentCategory;
+  path: string;
+}
+
 export interface DeltaSyncPlan {
   chunkSizeBytes: number;
   totalTransferBytes: number;
   chunks: DeltaSyncChunk[];
   deletePaths: string[];
+  deleteTargets: DeltaDeleteTarget[];
 }
 
 export interface SyncChunkResult {
@@ -246,13 +252,19 @@ export class LocalContentSyncStub implements ContentSyncer {
       }
     }
 
-    const deletePaths = diff.removed.map((entry) => entry.path).sort((a, b) => a.localeCompare(b));
+    const sortedRemoved = [...diff.removed].sort(compareEntries);
+    const deletePaths = sortedRemoved.map((entry) => entry.path).sort((a, b) => a.localeCompare(b));
+    const deleteTargets: DeltaDeleteTarget[] = sortedRemoved.map((entry) => ({
+      category: entry.category,
+      path: entry.path,
+    }));
 
     return {
       chunkSizeBytes,
       totalTransferBytes,
       chunks,
       deletePaths,
+      deleteTargets,
     };
   }
 

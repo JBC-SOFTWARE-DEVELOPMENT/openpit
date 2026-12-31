@@ -1,3 +1,7 @@
+/**
+ * Copyright (c) 2026 JBC Software Development LLC & OpenPit Contributors
+ * SPDX-License-Identifier: MIT
+ */
 const FORMULA_PREFIX_RE = /^[=+\-@\t\r]/;
 const NEEDS_QUOTING_RE = /[",\r\n]/;
 
