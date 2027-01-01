@@ -75,6 +75,10 @@ const LiveTrackTvPage = lazy(() =>
   import("./pages/tv/LiveTrackTvPage.js").then((m) => ({ default: m.LiveTrackTvPage })),
 );
 
+const BroadcastOverlayPage = lazy(() =>
+  import("./pages/overlay/BroadcastOverlayPage.js").then((m) => ({ default: m.BroadcastOverlayPage })),
+);
+
 function RouteLoadingFallback() {
   return (
     <div className="flex min-h-screen items-center justify-center bg-[#0a0c10]">
@@ -259,6 +263,7 @@ export function App() {
 
               <Route path="/tv/board/:slug" element={<LeaderboardTvPage />} />
               <Route path="/tv/live" element={<LiveTrackTvPage />} />
+              <Route path="/overlay/timing" element={<BroadcastOverlayPage />} />
               <Route path="/rig/:rigId" element={<RigLauncherPage />} />
               <Route path="/register/:slug" element={<RegisterPage />} />
               <Route path="/drivers/:id" element={<DriverProfilePage />} />
