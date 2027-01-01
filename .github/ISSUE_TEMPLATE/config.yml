@@ -1,0 +1,8 @@
+# Copyright (c) 2026 JBC Software Development LLC & OpenPit Contributors
+# SPDX-License-Identifier: MIT
+
+blank_issues_enabled: true
+contact_links:
+  - name: Security Vulnerability Disclosure
+    url: https://github.com/xxjonathan1997xx/openpit/security/advisories/new
+    about: Please report security vulnerabilities privately rather than opening a public issue.

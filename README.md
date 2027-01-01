@@ -149,7 +149,10 @@ Supported flags (see `apps/rig-agent/cmd/openpit-agent/main.go`):
 | `--ac-dir` | — | — | Assetto Corsa Documents directory for `race.ini` generation. |
 | `--demo` | — | `false` | Emit synthetic Monza telemetry and laps without a sim. |
 | `--check-only` | — | `false` | Run pre-flight health checks, print JSON, and exit. |
+| `--version` | — | `false` | Print agent version and exit. |
 | `--hz` | — | `10` | Telemetry publish rate (`1..60`). |
+
+For production Windows cockpits (offline USB/LAN installs, ACL-protected `rig.env`, and logon auto-start), see [docs/windows-rig-setup.md](docs/windows-rig-setup.md) and [`scripts/install-rig-agent.ps1`](scripts/install-rig-agent.ps1).
 
 ## OpenLaps Hub Federation
 
@@ -181,7 +184,10 @@ See [docs/architecture/mcp-server.md](docs/architecture/mcp-server.md) for the f
 
 ## Documentation
 
+- [docs/windows-rig-setup.md](docs/windows-rig-setup.md) — Offline & online Windows cockpit installation, `--check-only`, token rotation, and uninstall
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Contributor workflows, TDD guidelines, and extension guides
+- [SECURITY.md](SECURITY.md) — Vulnerability disclosure policy and security invariants
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — Community standards (Contributor Covenant v2.1)
 - [docs/architecture/sim-adapters.md](docs/architecture/sim-adapters.md) — Capability matrix, TS adapters, AC UDP, and Go decoders
 - [docs/architecture/federation-protocol.md](docs/architecture/federation-protocol.md) — HMAC protocol, outbox/pull DTOs, passports, and inter-venue events
 - [docs/architecture/mcp-server.md](docs/architecture/mcp-server.md) — MCP JSON-RPC contract, tools, approval modes, and audit logging

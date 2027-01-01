@@ -1,0 +1,68 @@
+# Copyright (c) 2026 JBC Software Development LLC & OpenPit Contributors
+# SPDX-License-Identifier: MIT
+
+name: Bug Report
+description: Report a bug in OpenPit Venue Server, Web UI, OpenLaps Hub, or Go Rig Agent
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please do **not** report security vulnerabilities here — see `SECURITY.md` for private disclosure.
+        Never include real driver PII (emails, phone numbers, waivers) or live rig/API tokens in issues.
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Component
+      options:
+        - apps/venue-server
+        - apps/web
+        - apps/hub (OpenLaps)
+        - apps/rig-agent (Go)
+        - packages/sim-adapters
+        - packages/database
+        - packages/protocol
+        - packages/extensions
+        - Docker / Scripts / Docs
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected to happen instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Start venue-server with ...
+        2. Open /admin or run openpit-agent ...
+        3. Observe error ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Node.js version, Go version (if rig-agent), simulator name, and browser.
+      placeholder: |
+        - Venue Server OS / Node: Ubuntu 24.04 / Node 22.x
+        - Rig OS / Sim: Windows 11 / Assetto Corsa
+        - OpenPit commit / release tag:
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs (Redacted)
+      description: Paste relevant terminal/browser logs with any tokens or secrets removed.
+      render: shell

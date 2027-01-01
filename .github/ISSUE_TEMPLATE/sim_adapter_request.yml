@@ -1,0 +1,45 @@
+# Copyright (c) 2026 JBC Software Development LLC & OpenPit Contributors
+# SPDX-License-Identifier: MIT
+
+name: Sim Adapter / Telemetry Request
+description: Propose a new racing simulator adapter or deepen an existing starter adapter
+title: "[Sim]: "
+labels: ["enhancement", "sim-adapter"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        OpenPit is a **100% clean-room MIT project**. All sim integrations must rely solely on public/documented SDKs, shared-memory headers, UDP protocols, or official CLI/config specs.
+
+  - type: input
+    id: sim_name
+    attributes:
+      label: Simulator Name & Version
+      placeholder: e.g., Assetto Corsa Competizione, iRacing, Automobilista 2, EA WRC
+    validations:
+      required: true
+
+  - type: textarea
+    id: public_protocol
+    attributes:
+      label: Public Telemetry / Launch Protocol Documentation
+      description: Link or describe the official/public telemetry API (shared memory, UDP, WebSocket, CLI launch flags, dedicated server config).
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: capabilities
+    attributes:
+      label: Requested Capabilities
+      options:
+        - label: Live shared-memory / UDP telemetry decoding (`apps/rig-agent`)
+        - label: Session launch / URI generation (`packages/sim-adapters`)
+        - label: Local dedicated server config generation
+        - label: Canonical track & car catalog entries
+        - label: Live Windows rig testing assistance (I can test builds on a real rig!)
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: Additional Context
+      description: Any quirks, license/ToS considerations, or venue workflow notes.

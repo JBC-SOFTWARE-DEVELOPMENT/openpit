@@ -1,0 +1,132 @@
+# Copyright (c) 2026 JBC Software Development LLC & OpenPit Contributors
+# SPDX-License-Identifier: MIT
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node-monorepo:
+    name: TypeScript Monorepo (build, typecheck, test)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Enable Corepack and pnpm
+        run: |
+          corepack enable
+          corepack prepare pnpm@12.21.0 --activate
+
+      - name: Get pnpm store directory
+        id: pnpm-cache
+        shell: bash
+        run: echo "STORE_PATH=$(pnpm store path)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache pnpm store
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build all workspaces
+        run: pnpm build
+
+      - name: Typecheck all workspaces
+        run: pnpm typecheck
+
+      - name: Run all workspace tests
+        run: pnpm test
+
+      - name: Verify MIT SPDX headers on tracked TypeScript files
+        run: |
+          python3 -c '
+          import subprocess, sys
+          files = subprocess.check_output(["git", "ls-files", "*.ts", "*.tsx"]).decode().splitlines()
+          missing = [f for f in files if "SPDX-License-Identifier" not in open(f, encoding="utf-8").read(300)]
+          if missing:
+              print("Files missing SPDX-License-Identifier header:")
+              for m in missing:
+                  print("  -", m)
+              sys.exit(1)
+          print(f"Verified SPDX headers across {len(files)} TypeScript files.")
+          '
+
+  go-rig-agent:
+    name: Go Rig Agent (test -race, vet, Linux + Windows builds)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/rig-agent
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go 1.24
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache-dependency-path: apps/rig-agent/go.sum
+
+      - name: Run Go tests with race detector
+        run: go test -count=1 -race ./...
+
+      - name: Run Go vet (Linux and Windows)
+        run: |
+          go vet ./...
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet ./...
+
+      - name: Cross-compile rig agent binaries
+        run: |
+          mkdir -p bin
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o bin/openpit-agent-linux-amd64 ./cmd/openpit-agent
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags "-s -w" -o bin/openpit-agent-windows-amd64.exe ./cmd/openpit-agent
+          file bin/openpit-agent-windows-amd64.exe | grep -q "PE32+"
+          ./bin/openpit-agent-linux-amd64 --version
+
+      - name: Upload rig agent build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: openpit-agent-binaries
+          retention-days: 7
+          path: |
+            apps/rig-agent/bin/openpit-agent-linux-amd64
+            apps/rig-agent/bin/openpit-agent-windows-amd64.exe
+
+  docker-images:
+    name: Docker Multi-Stage Builds (Venue + Hub)
+    runs-on: ubuntu-latest
+    needs: [node-monorepo]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate docker-compose.yml
+        run: docker compose config --quiet
+
+      - name: Build Venue Server image
+        run: docker build -f Dockerfile.venue -t openpit-venue:ci .
+
+      - name: Build OpenLaps Hub image
+        run: docker build -f Dockerfile.hub -t openpit-hub:ci .

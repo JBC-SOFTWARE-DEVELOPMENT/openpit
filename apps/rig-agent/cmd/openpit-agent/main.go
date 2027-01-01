@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -24,7 +25,9 @@ import (
 	"github.com/JBC-SOFTWARE-DEVELOPMENT/openpit/apps/rig-agent/internal/wsclient"
 )
 
-const agentVersion = "0.1.0"
+// agentVersion can be overridden at build time via:
+// go build -ldflags "-X main.agentVersion=0.2.0" ./cmd/openpit-agent
+var agentVersion = "0.1.0"
 
 func isValidSim(id protocol.SimID) bool {
 	for _, candidate := range protocol.AllSimIDs {
@@ -44,8 +47,14 @@ func main() {
 	acDir := flag.String("ac-dir", "", "Assetto Corsa Documents directory for race.ini generation")
 	demoMode := flag.Bool("demo", false, "Emit synthetic Monza telemetry and lap completions without a running sim")
 	checkOnly := flag.Bool("check-only", false, "Run rig pre-flight health checks, print JSON, and exit")
+	showVersion := flag.Bool("version", false, "Print agent version and exit")
 	hz := flag.Int("hz", 10, "Telemetry publish rate in Hz (1..60)")
 	flag.Parse()
+
+	if *showVersion {
+		fmt.Printf("openpit-agent %s\n", agentVersion)
+		return
+	}
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
