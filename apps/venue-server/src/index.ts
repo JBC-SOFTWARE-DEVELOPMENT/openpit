@@ -90,6 +90,16 @@ export {
   redactAuditArgs,
   toSafeApprovalResponse,
 } from "./mcp/server.js";
+export {
+  ContentSyncService,
+  CONTENT_CATEGORIES,
+  DEFAULT_CHUNK_BYTES,
+  MAX_CHUNK_BYTES,
+  type ContentSyncServiceOptions,
+  type ContentSyncPlanResult,
+  type ReadContentChunkParams,
+  type ReadContentChunkResult,
+} from "./services/content-sync.js";
 export type { VenueServerHooks, VenueServerRepos } from "./types.js";
 
 async function main(): Promise<void> {
@@ -107,6 +117,7 @@ async function main(): Promise<void> {
     trustProxy: process.env.OPENPIT_TRUST_PROXY === "true",
     corsOrigins,
     staticDir: process.env.OPENPIT_STATIC_DIR?.trim() || undefined,
+    contentDir: process.env.OPENPIT_CONTENT_DIR?.trim() || undefined,
     autoStartTickIntervalMs: 1000,
     supervisorOptions: {
       externalHost: process.env.OPENPIT_PUBLIC_HOST ?? "127.0.0.1",

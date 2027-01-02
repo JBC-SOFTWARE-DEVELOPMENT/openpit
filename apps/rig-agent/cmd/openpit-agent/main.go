@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/JBC-SOFTWARE-DEVELOPMENT/openpit/apps/rig-agent/internal/contentsync"
 	"github.com/JBC-SOFTWARE-DEVELOPMENT/openpit/apps/rig-agent/internal/decoders"
 	"github.com/JBC-SOFTWARE-DEVELOPMENT/openpit/apps/rig-agent/internal/demo"
 	"github.com/JBC-SOFTWARE-DEVELOPMENT/openpit/apps/rig-agent/internal/kiosk"
@@ -45,6 +46,9 @@ func main() {
 	simFlag := flag.String("sim", "ac", "Default simulator ID (ac, acc, iracing, ams2, rf2, lmu, ac-evo)")
 	kioskURL := flag.String("kiosk-url", "", "Optional kiosk browser URL to open at startup")
 	acDir := flag.String("ac-dir", "", "Assetto Corsa Documents directory for race.ini generation")
+	syncContentDir := flag.String("sync-content-dir", "", "Local content root directory (<dir>/{car,track,csp,app}) for LAN content sync")
+	syncOnly := flag.Bool("sync-only", false, "Run LAN content sync into --sync-content-dir, print JSON report, and exit")
+	syncDelete := flag.Bool("sync-delete", false, "Delete local files absent from server manifest during LAN content sync")
 	demoMode := flag.Bool("demo", false, "Emit synthetic Monza telemetry and lap completions without a running sim")
 	checkOnly := flag.Bool("check-only", false, "Run rig pre-flight health checks, print JSON, and exit")
 	showVersion := flag.Bool("version", false, "Print agent version and exit")
@@ -57,6 +61,38 @@ func main() {
 	}
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	token := *tokenFlag
+	if token == "" {
+		token = os.Getenv("OPENPIT_RIG_TOKEN")
+	}
+
+	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+
+	if *syncOnly {
+		if *syncContentDir == "" {
+			logger.Error("--sync-content-dir is required when using --sync-only")
+			os.Exit(2)
+		}
+		report, err := contentsync.Sync(ctx, contentsync.Config{
+			ServerURL:     *serverURL,
+			RigToken:      token,
+			TargetDir:     *syncContentDir,
+			DeleteRemoved: *syncDelete,
+		})
+		if err != nil {
+			logger.Error("LAN content sync failed", "err", err)
+			os.Exit(1)
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(report); err != nil {
+			logger.Error("encode sync report", "err", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	rigID := *rigIDFlag
 	if rigID == "" {
@@ -71,11 +107,6 @@ func main() {
 			logger.Error("--rig-id (or OPENPIT_RIG_ID) is required")
 			os.Exit(2)
 		}
-	}
-
-	token := *tokenFlag
-	if token == "" {
-		token = os.Getenv("OPENPIT_RIG_TOKEN")
 	}
 
 	simID := protocol.SimID(*simFlag)
@@ -99,9 +130,6 @@ func main() {
 		SimPaths:  simPaths,
 	})
 
-	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stopSignals()
-
 	if *checkOnly {
 		res := checker.Check(ctx)
 		enc := json.NewEncoder(os.Stdout)
@@ -114,6 +142,25 @@ func main() {
 			os.Exit(1)
 		}
 		return
+	}
+
+	if *syncContentDir != "" {
+		report, err := contentsync.Sync(ctx, contentsync.Config{
+			ServerURL:     *serverURL,
+			RigToken:      token,
+			TargetDir:     *syncContentDir,
+			DeleteRemoved: *syncDelete,
+		})
+		if err != nil {
+			logger.Warn("startup LAN content sync failed; continuing agent startup", "err", err)
+		} else {
+			logger.Info("startup LAN content sync complete",
+				"manifestHash", report.ManifestHash,
+				"filesUpdated", report.FilesUpdated,
+				"filesDeleted", report.FilesDeleted,
+				"bytesDownloaded", report.BytesDownloaded,
+			)
+		}
 	}
 
 	supervisor := kiosk.NewSupervisor(kiosk.Config{

@@ -34,6 +34,7 @@ import { AppError } from "./errors.js";
 import { VenueMcpServer } from "./mcp/server.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { registerChallengeRoutes } from "./routes/challenges.js";
+import { registerContentRoutes } from "./routes/content.js";
 import { registerDriverRoutes } from "./routes/drivers.js";
 import { registerFederationRoutes } from "./routes/federation.js";
 import { registerGroupRoutes } from "./routes/groups.js";
@@ -54,6 +55,7 @@ import {
   GroupSessionService,
   LeagueService,
 } from "./services/competitions.js";
+import { ContentSyncService } from "./services/content-sync.js";
 import { FederationClient } from "./services/federation-client.js";
 import { broadcastLeaderboardInvalidation } from "./services/leaderboard-events.js";
 import { OpenTrackService } from "./services/open-track.js";
@@ -79,6 +81,7 @@ export interface CreateVenueServerOptions {
   corsOrigins?: boolean | string[];
   staticDir?: string;
   webDistPath?: string;
+  contentDir?: string;
   autoStartTimeoutMs?: number;
   autoStartTickIntervalMs?: number;
   telemetryFlushMs?: number;
@@ -104,6 +107,7 @@ export interface VenueServerInstance {
   discord: DiscordNotifier;
   federation: FederationClient;
   mcp: VenueMcpServer;
+  contentSync: ContentSyncService;
   hooks: VenueServerHooks;
   close: () => Promise<void>;
 }
@@ -522,6 +526,10 @@ export async function createVenueServer(
     now,
   });
 
+  const contentSync = new ContentSyncService({
+    contentDir: options.contentDir,
+  });
+
   wsHub.setHandlers({
     onRigConnected: (rigId, remoteIp) => coordinator.handleRigConnected(rigId, remoteIp),
     onRigDisconnected: (rigId) => coordinator.handleRigDisconnected(rigId),
@@ -547,6 +555,7 @@ export async function createVenueServer(
   registerIntegrationRoutes(app, { repos, webhooks, discord, now });
   registerFederationRoutes(app, { repos, federation, now });
   registerMcpRoutes(app, { repos, mcp });
+  registerContentRoutes(app, { contentSync });
   registerVenueRoutes(app, { db, repos, coordinator, registeredRoutes });
 
   const autoStartIntervalMs = options.autoStartTickIntervalMs ?? 0;
@@ -595,6 +604,7 @@ export async function createVenueServer(
     discord,
     federation,
     mcp,
+    contentSync,
     hooks,
     close,
   };

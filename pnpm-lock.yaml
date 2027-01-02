@@ -230,6 +230,9 @@ importers:
       '@openpit/database':
         specifier: workspace:*
         version: link:../../packages/database
+      '@openpit/extensions':
+        specifier: workspace:*
+        version: link:../../packages/extensions
       '@openpit/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
