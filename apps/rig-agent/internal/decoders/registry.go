@@ -71,3 +71,15 @@ func (r *Registry) Decode(simID protocol.SimID, rigID string, nowMs int64) (*pro
 	}
 	return d.Decode(rigID, nowMs)
 }
+
+// DetectActiveSim probes all registered decoders in canonical order and returns
+// the first simulator currently producing a valid telemetry frame.
+func (r *Registry) DetectActiveSim(rigID string, nowMs int64) (protocol.SimID, *protocol.TelemetryFrame) {
+	for _, d := range r.order {
+		frame, err := d.Decode(rigID, nowMs)
+		if err == nil && frame != nil {
+			return d.SimID(), frame
+		}
+	}
+	return "", nil
+}

@@ -100,6 +100,15 @@ export {
   type ReadContentChunkParams,
   type ReadContentChunkResult,
 } from "./services/content-sync.js";
+export {
+  RecapService,
+  buildFfmpegRecapArgs,
+  type BuildFfmpegRecapArgsInput,
+  type EnqueueVenueRecapInput,
+  type RecapFfmpegRunner,
+  type RecapRenderInvocation,
+  type RecapServiceOptions,
+} from "./services/recap.js";
 export type { VenueServerHooks, VenueServerRepos } from "./types.js";
 
 async function main(): Promise<void> {
@@ -118,6 +127,11 @@ async function main(): Promise<void> {
     corsOrigins,
     staticDir: process.env.OPENPIT_STATIC_DIR?.trim() || undefined,
     contentDir: process.env.OPENPIT_CONTENT_DIR?.trim() || undefined,
+    recapOptions: {
+      outputDir: process.env.OPENPIT_RECAP_DIR?.trim() || undefined,
+      inputDir: process.env.OPENPIT_RECAP_INPUT_DIR?.trim() || undefined,
+      ffmpegBin: process.env.OPENPIT_FFMPEG_BIN?.trim() || undefined,
+    },
     autoStartTickIntervalMs: 1000,
     supervisorOptions: {
       externalHost: process.env.OPENPIT_PUBLIC_HOST ?? "127.0.0.1",

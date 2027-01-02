@@ -59,7 +59,7 @@ func TestHandleServerMessageUsesAgentCtxAndGuardsEndSessionError(t *testing.T) {
 	var demoRunning atomic.Bool
 	logger := slog.Default()
 
-	handleServerMessage(agentCtx, connCtx, logger, client, rigLauncher, sup, checker, demoGen, &demoRunning, &protocol.ServerToRigMessage{
+	handleServerMessage(agentCtx, connCtx, logger, client, rigLauncher, sup, checker, demoGen, &demoRunning, nil, "rig-1", &protocol.ServerToRigMessage{
 		Type: "rig.launch",
 		Launch: &protocol.RigLaunchCommand{
 			Type:            "rig.launch",
@@ -85,7 +85,7 @@ func TestHandleServerMessageUsesAgentCtxAndGuardsEndSessionError(t *testing.T) {
 	}
 
 	// Mismatched rig.end_session must NOT restore kiosk foreground or stop active session.
-	handleServerMessage(agentCtx, context.Background(), logger, client, rigLauncher, sup, checker, demoGen, &demoRunning, &protocol.ServerToRigMessage{
+	handleServerMessage(agentCtx, context.Background(), logger, client, rigLauncher, sup, checker, demoGen, &demoRunning, nil, "rig-1", &protocol.ServerToRigMessage{
 		Type: "rig.end_session",
 		EndSession: &protocol.RigEndSessionCommand{
 			Type:      "rig.end_session",
@@ -100,7 +100,7 @@ func TestHandleServerMessageUsesAgentCtxAndGuardsEndSessionError(t *testing.T) {
 	}
 
 	// Clean teardown.
-	handleServerMessage(agentCtx, context.Background(), logger, client, rigLauncher, sup, checker, demoGen, &demoRunning, &protocol.ServerToRigMessage{
+	handleServerMessage(agentCtx, context.Background(), logger, client, rigLauncher, sup, checker, demoGen, &demoRunning, nil, "rig-1", &protocol.ServerToRigMessage{
 		Type: "rig.end_session",
 		EndSession: &protocol.RigEndSessionCommand{
 			Type:      "rig.end_session",

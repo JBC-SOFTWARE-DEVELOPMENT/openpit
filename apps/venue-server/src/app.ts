@@ -46,6 +46,7 @@ import { registerLeagueRoutes } from "./routes/leagues.js";
 import { registerMcpRoutes } from "./routes/mcp.js";
 import { registerOpenTrackRoutes } from "./routes/open-track.js";
 import { registerPresetRoutes } from "./routes/presets.js";
+import { registerRecapRoutes } from "./routes/recaps.js";
 import { registerRigRoutes } from "./routes/rigs.js";
 import { registerSessionRoutes } from "./routes/sessions.js";
 import { registerSimulatorRoutes } from "./routes/simulator.js";
@@ -59,6 +60,7 @@ import { ContentSyncService } from "./services/content-sync.js";
 import { FederationClient } from "./services/federation-client.js";
 import { broadcastLeaderboardInvalidation } from "./services/leaderboard-events.js";
 import { OpenTrackService } from "./services/open-track.js";
+import { RecapService, type RecapServiceOptions } from "./services/recap.js";
 import { RigCoordinator } from "./services/rig-coordinator.js";
 import {
   ServerSupervisor,
@@ -82,6 +84,7 @@ export interface CreateVenueServerOptions {
   staticDir?: string;
   webDistPath?: string;
   contentDir?: string;
+  recapOptions?: RecapServiceOptions;
   autoStartTimeoutMs?: number;
   autoStartTickIntervalMs?: number;
   telemetryFlushMs?: number;
@@ -108,6 +111,7 @@ export interface VenueServerInstance {
   federation: FederationClient;
   mcp: VenueMcpServer;
   contentSync: ContentSyncService;
+  recaps: RecapService;
   hooks: VenueServerHooks;
   close: () => Promise<void>;
 }
@@ -529,6 +533,10 @@ export async function createVenueServer(
   const contentSync = new ContentSyncService({
     contentDir: options.contentDir,
   });
+  const recaps = new RecapService({
+    ...options.recapOptions,
+    now,
+  });
 
   wsHub.setHandlers({
     onRigConnected: (rigId, remoteIp) => coordinator.handleRigConnected(rigId, remoteIp),
@@ -556,6 +564,7 @@ export async function createVenueServer(
   registerFederationRoutes(app, { repos, federation, now });
   registerMcpRoutes(app, { repos, mcp });
   registerContentRoutes(app, { contentSync });
+  registerRecapRoutes(app, { recaps });
   registerVenueRoutes(app, { db, repos, coordinator, registeredRoutes });
 
   const autoStartIntervalMs = options.autoStartTickIntervalMs ?? 0;
@@ -580,6 +589,7 @@ export async function createVenueServer(
       clearInterval(tickTimer);
       tickTimer = null;
     }
+    recaps.dispose();
     simulator.dispose();
     coordinator.dispose();
     supervisor.dispose();
@@ -605,6 +615,7 @@ export async function createVenueServer(
     federation,
     mcp,
     contentSync,
+    recaps,
     hooks,
     close,
   };

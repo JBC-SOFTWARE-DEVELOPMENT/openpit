@@ -20,6 +20,7 @@ import (
 	"github.com/JBC-SOFTWARE-DEVELOPMENT/openpit/apps/rig-agent/internal/demo"
 	"github.com/JBC-SOFTWARE-DEVELOPMENT/openpit/apps/rig-agent/internal/kiosk"
 	"github.com/JBC-SOFTWARE-DEVELOPMENT/openpit/apps/rig-agent/internal/launcher"
+	"github.com/JBC-SOFTWARE-DEVELOPMENT/openpit/apps/rig-agent/internal/motion"
 	"github.com/JBC-SOFTWARE-DEVELOPMENT/openpit/apps/rig-agent/internal/protocol"
 	"github.com/JBC-SOFTWARE-DEVELOPMENT/openpit/apps/rig-agent/internal/rigcheck"
 	"github.com/JBC-SOFTWARE-DEVELOPMENT/openpit/apps/rig-agent/internal/shm"
@@ -43,12 +44,16 @@ func main() {
 	serverURL := flag.String("server", "http://127.0.0.1:4100", "OpenPit venue server base URL")
 	rigIDFlag := flag.String("rig-id", "", "Rig identifier (or OPENPIT_RIG_ID env var)")
 	tokenFlag := flag.String("token", "", "Rig authentication token for X-Rig-Token (or OPENPIT_RIG_TOKEN env var)")
-	simFlag := flag.String("sim", "ac", "Default simulator ID (ac, acc, iracing, ams2, rf2, lmu, ac-evo)")
+	simFlag := flag.String("sim", "ac", "Default simulator ID (auto, ac, acc, iracing, ams2, rf2, lmu, ac-evo)")
 	kioskURL := flag.String("kiosk-url", "", "Optional kiosk browser URL to open at startup")
 	acDir := flag.String("ac-dir", "", "Assetto Corsa Documents directory for race.ini generation")
 	syncContentDir := flag.String("sync-content-dir", "", "Local content root directory (<dir>/{car,track,csp,app}) for LAN content sync")
 	syncOnly := flag.Bool("sync-only", false, "Run LAN content sync into --sync-content-dir, print JSON report, and exit")
 	syncDelete := flag.Bool("sync-delete", false, "Delete local files absent from server manifest during LAN content sync")
+	motionUDP := flag.String("motion-udp", "", "Optional UDP host:port target for 4DOF motion telemetry forwarding")
+	motionFormat := flag.String("motion-format", "json", "Motion UDP wire format (json or simtools)")
+	motionIntensity := flag.Float64("motion-intensity", 0.8, "Motion cue intensity multiplier (0.0..1.0)")
+	motionParkInPit := flag.Bool("motion-park-in-pit", true, "Automatically park motion cues to zero while car is in pit lane")
 	demoMode := flag.Bool("demo", false, "Emit synthetic Monza telemetry and lap completions without a running sim")
 	checkOnly := flag.Bool("check-only", false, "Run rig pre-flight health checks, print JSON, and exit")
 	showVersion := flag.Bool("version", false, "Print agent version and exit")
@@ -109,10 +114,14 @@ func main() {
 		}
 	}
 
-	simID := protocol.SimID(*simFlag)
-	if !isValidSim(simID) {
-		logger.Error("invalid --sim value", "sim", *simFlag, "allowed", protocol.AllSimIDs)
-		os.Exit(2)
+	autoSim := *simFlag == "auto"
+	simID := protocol.SimAC
+	if !autoSim {
+		simID = protocol.SimID(*simFlag)
+		if !isValidSim(simID) {
+			logger.Error("invalid --sim value", "sim", *simFlag, "allowed", protocol.AllSimIDs)
+			os.Exit(2)
+		}
 	}
 	if *hz < 1 || *hz > 60 {
 		logger.Error("invalid --hz value: must be between 1 and 60", "hz", *hz)
@@ -183,6 +192,26 @@ func main() {
 	}()
 	registry := decoders.NewRegistry(memReader, "")
 
+	var motionFwd *motion.Forwarder
+	if *motionUDP != "" {
+		var err error
+		motionFwd, err = motion.NewForwarder(motion.Config{
+			TargetAddr: *motionUDP,
+			Format:     motion.Format(*motionFormat),
+			Intensity:  *motionIntensity,
+			ParkInPit:  *motionParkInPit,
+		})
+		if err != nil {
+			logger.Error("failed to initialize UDP motion forwarder", "addr", *motionUDP, "err", err)
+			os.Exit(2)
+		}
+		defer func() {
+			_ = motionFwd.Park(rigID)
+			_ = motionFwd.Close()
+		}()
+		logger.Info("UDP motion forwarding enabled", "addr", *motionUDP, "format", *motionFormat, "intensity", *motionIntensity)
+	}
+
 	demoGen := demo.New(demo.Config{
 		RigID:     rigID,
 		Sim:       simID,
@@ -217,7 +246,7 @@ func main() {
 			return protocol.RigStatusIdle, nil
 		},
 		OnMessage: func(msgCtx context.Context, msg *protocol.ServerToRigMessage) {
-			handleServerMessage(ctx, msgCtx, logger, client, rigLauncher, supervisor, checker, demoGen, &demoRunning, msg)
+			handleServerMessage(ctx, msgCtx, logger, client, rigLauncher, supervisor, checker, demoGen, &demoRunning, motionFwd, rigID, msg)
 		},
 		OnConnect: func(connCtx context.Context) {
 			go func() {
@@ -246,7 +275,7 @@ func main() {
 		}
 	}()
 
-	// Poll telemetry (active sim session or demo generator) and enforce session clock expiration.
+	// Poll telemetry (active sim session, auto-detected sim, or demo generator) and enforce session clock expiration.
 	go func() {
 		defer wg.Done()
 		interval := time.Duration(float64(time.Second) / float64(*hz))
@@ -265,6 +294,9 @@ func main() {
 					if err != nil {
 						logger.Warn("clock expiry termination error", "sessionId", sid, "err", err)
 					}
+					if motionFwd != nil {
+						_ = motionFwd.Park(rigID)
+					}
 					if err := supervisor.RestoreForeground(); err != nil {
 						logger.Warn("restore kiosk foreground failed", "err", err)
 					}
@@ -273,16 +305,38 @@ func main() {
 
 				snap := rigLauncher.State()
 				if snap.Active && snap.Sim != "" {
+					if snap.Paused {
+						if motionFwd != nil {
+							_ = motionFwd.Park(rigID)
+						}
+						continue
+					}
 					frame, err := registry.Decode(snap.Sim, rigID, now.UnixMilli())
 					if err == nil && frame != nil {
 						_ = client.SendTelemetry(*frame)
+						if motionFwd != nil {
+							_ = motionFwd.Forward(*frame)
+						}
 					}
 					continue
+				}
+
+				if autoSim && !demoRunning.Load() {
+					if _, frame := registry.DetectActiveSim(rigID, now.UnixMilli()); frame != nil {
+						_ = client.SendTelemetry(*frame)
+						if motionFwd != nil {
+							_ = motionFwd.Forward(*frame)
+						}
+						continue
+					}
 				}
 
 				if demoRunning.Load() {
 					frame, lap := demoGen.Step(dt, now.UnixMilli())
 					_ = client.SendTelemetry(frame)
+					if motionFwd != nil {
+						_ = motionFwd.Forward(frame)
+					}
 					if lap != nil {
 						sid := lap.SessionID
 						_ = client.SendLapCompleted(&sid, *lap)
@@ -295,7 +349,7 @@ func main() {
 	logger.Info("openpit-agent starting",
 		"rigId", rigID,
 		"server", *serverURL,
-		"sim", simID,
+		"sim", *simFlag,
 		"demo", *demoMode,
 		"hz", *hz,
 	)
@@ -321,6 +375,8 @@ func handleServerMessage(
 	checker *rigcheck.Checker,
 	demoGen *demo.Generator,
 	demoRunning *atomic.Bool,
+	motionFwd *motion.Forwarder,
+	rigID string,
 	msg *protocol.ServerToRigMessage,
 ) {
 	switch msg.Type {
@@ -378,6 +434,9 @@ func handleServerMessage(
 			logger.Warn("rig.pause failed", "err", err)
 			return
 		}
+		if motionFwd != nil {
+			_ = motionFwd.Park(rigID)
+		}
 		snap := rigLauncher.State()
 		sid := snap.SessionID
 		sim := snap.Sim
@@ -403,6 +462,9 @@ func handleServerMessage(
 			logger.Warn("rig.end_session failed", "err", err)
 			return
 		}
+		if motionFwd != nil {
+			_ = motionFwd.Park(rigID)
+		}
 		if err := supervisor.RestoreForeground(); err != nil {
 			logger.Warn("kiosk restore failed", "err", err)
 		}
@@ -427,6 +489,9 @@ func handleServerMessage(
 			logger.Info("demo mode started", "sim", msg.DemoControl.Sim, "track", msg.DemoControl.TrackSlug)
 		case "stop":
 			demoRunning.Store(false)
+			if motionFwd != nil {
+				_ = motionFwd.Park(rigID)
+			}
 			logger.Info("demo mode stopped")
 		case "reset":
 			demoGen.Reset()

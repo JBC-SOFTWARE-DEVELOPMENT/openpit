@@ -41,4 +41,8 @@ func TestRegistryContainsAllSevenSims(t *testing.T) {
 	if _, err := reg.Decode("gt7", "rig-1", 1000); err == nil {
 		t.Fatal("expected error for unknown sim")
 	}
+
+	if sim, frame := reg.DetectActiveSim("rig-1", 1000); sim != "" || frame != nil {
+		t.Fatalf("expected no active sim on empty snapshot reader, got sim=%q frame=%+v", sim, frame)
+	}
 }

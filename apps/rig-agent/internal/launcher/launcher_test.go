@@ -564,3 +564,31 @@ func TestLauncherConcurrentLaunchAndEndSession(t *testing.T) {
 	}
 }
 
+func TestBuildCommandDirectSimExecutable(t *testing.T) {
+	spec, err := BuildLaunchCommand(protocol.ServerToRigMessage{
+		Type: "rig.launch",
+		Launch: &protocol.RigLaunchCommand{
+			Type:            "rig.launch",
+			SessionID:       "sess-acc-direct",
+			Sim:             protocol.SimACC,
+			TrackSlug:       "spa",
+			CarSlug:         "gt3",
+			SessionMode:     protocol.SessionModePractice,
+			DurationMinutes: 15,
+		},
+	}, Config{
+		SimExecutables: map[protocol.SimID]string{
+			protocol.SimACC: `C:\Games\ACC\AC2-Win64-Shipping.exe`,
+		},
+	})
+	if err != nil {
+		t.Fatalf("BuildLaunchCommand ACC direct exe: %v", err)
+	}
+	if spec.Name != `C:\Games\ACC\AC2-Win64-Shipping.exe` {
+		t.Fatalf("expected direct exe path, got %q", spec.Name)
+	}
+	if spec.URI != "" {
+		t.Fatalf("expected empty URI for direct exe launch, got %q", spec.URI)
+	}
+}
+

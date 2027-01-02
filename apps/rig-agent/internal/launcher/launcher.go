@@ -95,6 +95,7 @@ func (h *osProcessHandle) Kill() error {
 type Config struct {
 	ACDocumentsDir    string
 	ACExePath         string
+	SimExecutables    map[protocol.SimID]string
 	UseContentManager bool
 	OfflineMode       bool
 	DefaultDriverName string
@@ -449,6 +450,12 @@ func BuildLaunchCommand(req protocol.ServerToRigMessage, cfg Config) (CommandSpe
 			spec.Notes = "direct acs.exe launch using race.ini"
 			return spec, nil
 		}
+	}
+
+	if exe := strings.TrimSpace(cfg.SimExecutables[cmd.Sim]); exe != "" {
+		spec.Name = exe
+		spec.Notes = "direct simulator executable launch"
+		return spec, nil
 	}
 
 	appID, ok := SteamAppID(cmd.Sim)
